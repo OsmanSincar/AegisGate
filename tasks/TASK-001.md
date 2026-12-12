@@ -1,5 +1,5 @@
 # TASK-001 — Bootstrap
-Status: REVIEW | Preferred agent: Codex | Dependencies: —
+Status: DONE | Preferred agent: Codex | Dependencies: —
 ## Scope
 FastAPI skeleton, config, lint/test commands, dependency selection; no live providers.
 ## Allowed writes
@@ -29,7 +29,7 @@ FastAPI and Pydantic provide the ASGI application and typed settings. Uvicorn ru
 
 - Agent — Codex
 - Branch — `task/001-bootstrap`
-- Progress — FastAPI liveness, typed configuration, lockfile and test/lint setup ready for owner review. `.env.example` contains only the default application name.
+- Progress — FastAPI liveness, typed configuration, lockfile and test/lint setup merged into main. `.env.example` contains only the default application name.
 - Changed files — `pyproject.toml`, `uv.lock`, `app/__init__.py`, `app/config.py`, `app/main.py`, `tests/test_health.py`, `.env.example` and this task card.
 - `uv lock --default-index https://pypi.org/simple` — exit 0, 25 packages resolved.
 - `uv sync --locked --default-index https://pypi.org/simple --python 3.12` — exit 0, 24 packages installed into a new Windows environment.
@@ -37,6 +37,6 @@ FastAPI and Pydantic provide the ASGI application and typed settings. Uvicorn ru
 - `uv run --locked --offline python -m pytest -q` — exit 0, 2 passed.
 - `uv run --locked --offline ruff check app tests` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests` — exit 0, 4 files already formatted.
-- Commit — TASK-001 bootstrap commit on `task/001-bootstrap`, containing this handoff.
+- Commit — `ac44b3b`, fast-forwarded into `main` with owner approval.
 - Blockers — None within TASK-001.
-- Next action — Owner reviews the bootstrap commit.
+- Next action — Owner may assign TASK-002 and TASK-003.

@@ -1,5 +1,5 @@
 # TASK-003 — Provider contracts and mock
-Status: BLOCKED | Preferred agent: Codex | Dependencies: 001
+Status: READY | Preferred agent: Codex | Dependencies: 001
 ## Scope
 Implement provider request/response/error contracts and deterministic mock/chaos provider.
 ## Allowed writes

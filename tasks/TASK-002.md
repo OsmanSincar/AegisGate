@@ -1,5 +1,5 @@
 # TASK-002 — Storage and Compose
-Status: BLOCKED | Preferred agent: Antigravity | Dependencies: 001
+Status: READY | Preferred agent: Antigravity | Dependencies: 001
 ## Scope
 Redis/PostgreSQL lifecycle, schema and migrations, readiness helper; select verified ONNX vector dimension with owner before migration.
 ## Allowed writes

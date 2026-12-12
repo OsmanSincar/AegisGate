@@ -1,5 +1,12 @@
 # Current status
-Blueprint prepared; no implementation, tests, dependencies installed or Git commits verified. Target: 29 December 2026.
-Next: owner initializes Git, assigns TASK-001 in isolated worktree. No other task ready until bootstrap merged.
-Active assignments: none. Merged tasks: none. Known blockers: local environment not checked; ONNX model/dimension and exact dependency versions to verify during bootstrap; real credentials optional until approved smoke test.
-Owner updates this file after merges. Task cards are branch-local handoff truth while working. See ROADMAP for dependencies.
+
+V1 target is 29 December 2026. Tasks complete: 1 of 14.
+
+- Merged — TASK-001 (Bootstrap), commit `ac44b3b` on `main`.
+- Ready for assignment — TASK-002 (Storage and Compose) and TASK-003 (Provider contracts and mock).
+- Active assignments — none.
+- Known blockers — none for the ready tasks. ONNX model and embedding dimension still require verification.
+
+Verification on `main` used Python 3.12.0 and the committed lock. The clean environment installed 24 packages. Pytest passed 2 tests. Ruff lint reported 0 violations, and Ruff format checked 4 files. All checks exited with code 0.
+
+The owner updates this file after merges. Task cards record handoff details. See ROADMAP for dependencies.

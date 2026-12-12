@@ -1,11 +1,11 @@
 # Roadmap / task board
 V1 target 29 December 2026; planning estimates, not a guarantee.
-Owner updates this board only after assignment/merge. All tasks initially not started.
+Owner updates this board only after assignment/merge.
 | ID | Task | Preferred agent | Dependencies | Status |
 |---|---|---|---|---|
-| 001 | Bootstrap | Codex | — | READY |
-| 002 | Storage and Compose | Antigravity | 001 | BLOCKED |
-| 003 | Provider contracts and mock | Codex | 001 | BLOCKED |
+| 001 | Bootstrap | Codex | — | DONE |
+| 002 | Storage and Compose | Antigravity | 001 | READY |
+| 003 | Provider contracts and mock | Codex | 001 | READY |
 | 004 | Authentication and rate limit | Antigravity | 002 | BLOCKED |
 | 005 | Resilience engine | Codex | 003 | BLOCKED |
 | 006 | Real provider adapters | Antigravity | 003 | BLOCKED |

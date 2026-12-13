@@ -11,14 +11,13 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 
 - Agent — Codex
 - Branch — `task/005-resilience`, based on `main` at `baf5c09`.
-- Progress — Added a per-upstream breaker and router using the existing provider protocol. Verified acceptance cases 1–7, concurrent HALF_OPEN probes, and cancellation. Provider code and shared contracts were left unchanged.
-- Policy — Defaults are a 12-second total budget, 4 seconds per attempt, 3 consecutive retryable failures, and a 15-second breaker cooldown. A 429 skips the primary retry and uses the provider's Retry-After or the configured cooldown when unspecified. Exhausted routes yield a controlled 503; an exhausted total deadline yields 504.
-- Changed files — `app/resilience/__init__.py`, `app/resilience/breaker.py`, `app/resilience/router.py`, `tests/resilience/test_router.py`, and this card.
-- `uv sync --locked --offline --python 3.12` — exit 0, 24 packages installed from cache.
-- `uv run --locked --offline python -m pytest -q tests/resilience` — exit 0, 16 tests passed.
-- `uv run --locked --offline python -m pytest -q` — exit 0, 29 tests passed.
+- Progress — The router and per-upstream breaker implement acceptance cases 1–7, including concurrent HALF_OPEN probes and cancellation. During pre-merge review, a stale HTTP 429 was found to apply Retry-After after a successful probe. The generation check now runs before every breaker update under the same lock.
+- Policy — Defaults are a 12-second total budget, 4 seconds per attempt, 3 consecutive retryable failures, and a 15-second breaker cooldown. A current-generation 429 skips the primary retry and uses Retry-After or the configured cooldown when unspecified. Exhausted routes yield 503, and exhausted total deadlines yield 504.
+- Fix files — `app/resilience/breaker.py`, new `tests/resilience/test_breaker.py`, and this card. Existing tests were kept intact.
+- `uv run --locked --offline python -m pytest -q tests/resilience/test_breaker.py` — before the fix, exit 1 with the stale-429 case failing and 3 passing. After the fix, exit 0 with all 4 passing.
+- `uv run --locked --offline python -m pytest -q` — exit 0, 33 tests passed.
 - `uv run --locked --offline ruff check app tests` — exit 0, 0 violations.
-- `uv run --locked --offline ruff format --check app tests` — exit 0, 12 files already formatted.
-- Commit — TASK-005 resilience commit on `task/005-resilience`, containing this handoff.
-- Blockers — None. Tests used local providers, injected time, and asyncio synchronization.
-- Next action — Owner reviews the resilience commit.
+- `uv run --locked --offline ruff format --check app tests` — exit 0, 13 files already formatted.
+- Commit — `1206f50` adds the resilience engine. A separate follow-up commit contains the generation fix, regressions, and this handoff.
+- Blockers — None identified in the follow-up. All tests ran offline.
+- Next action — Owner reviews the generation fix before merge.

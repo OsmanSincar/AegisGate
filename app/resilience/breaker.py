@@ -75,6 +75,10 @@ class CircuitBreaker:
         error: ProviderError | None,
     ) -> None:
         async with self._lock:
+            # Completions from before the breaker opened cannot alter its new state.
+            if permit.generation != self._generation:
+                return
+
             now = self._clock()
             if error is not None and error.kind is ProviderErrorKind.RATE_LIMIT:
                 retry_after = error.retry_after_seconds
@@ -83,10 +87,6 @@ class CircuitBreaker:
                 self._rate_limited_until = max(
                     self._rate_limited_until, now + retry_after
                 )
-
-            # Completions from before the breaker opened cannot alter its new state.
-            if permit.generation != self._generation:
-                return
 
             if permit.probe:
                 self._probe_in_flight = False

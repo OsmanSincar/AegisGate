@@ -1,5 +1,5 @@
 # TASK-005 — Resilience engine
-Status: REVIEW | Preferred agent: Codex | Dependencies: 003
+Status: DONE | Preferred agent: Codex | Dependencies: 003
 ## Scope
 Bounded deadline, retry, fallback, breaker state machine and cancellation.
 ## Allowed writes
@@ -18,6 +18,6 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline python -m pytest -q` — exit 0, 33 tests passed.
 - `uv run --locked --offline ruff check app tests` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests` — exit 0, 13 files already formatted.
-- Commit — `1206f50` adds the resilience engine. A separate follow-up commit contains the generation fix, regressions, and this handoff.
+- Commit — `1206f50` adds the resilience engine and `275716f` fixes stale completions. Both were fast-forwarded into `main` with owner approval.
 - Blockers — None identified in the follow-up. All tests ran offline.
-- Next action — Owner reviews the generation fix before merge.
+- Next action — TASK-010 and TASK-012 still require their other dependencies before assignment.

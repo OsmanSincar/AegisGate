@@ -1,5 +1,5 @@
 # TASK-004 — Authentication and rate limit
-Status: BLOCKED | Preferred agent: Antigravity | Dependencies: 002
+Status: READY | Preferred agent: Antigravity | Dependencies: 002
 ## Scope
 API key HMAC, tenant lookup, atomic Redis limiter, fail closed.
 ## Allowed writes

@@ -1,5 +1,5 @@
 # TASK-011 — CI
-Status: BLOCKED | Preferred agent: Antigravity | Dependencies: 002,003
+Status: READY | Preferred agent: Antigravity | Dependencies: 002,003
 ## Scope
 CI lint/unit/integration with isolated services; no paid calls.
 ## Allowed writes

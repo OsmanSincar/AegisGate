@@ -1,5 +1,5 @@
 # TASK-007 — Exact cache and policy
-Status: BLOCKED | Preferred agent: Codex | Dependencies: 002
+Status: READY | Preferred agent: Codex | Dependencies: 002
 ## Scope
 Canonical hashing, isolation, TTL, eligibility and curated FAQ policy.
 ## Allowed writes

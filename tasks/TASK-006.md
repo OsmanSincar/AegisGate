@@ -1,5 +1,5 @@
 # TASK-006 — Real provider adapters
-Status: REVIEW | Preferred agent: Antigravity | Dependencies: 003
+Status: DONE | Preferred agent: Antigravity | Dependencies: 003
 ## Scope
 Implement HTTP adapters with configurable models; mocked transport tests; no automatic live calls.
 ## Allowed writes
@@ -21,6 +21,6 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline python -m pytest -q` — exit 0, 95 tests passed.
 - `uv run --locked --offline ruff check app tests` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests` — exit 0, 16 files already formatted.
-- Commit — TASK-006 adapter commit on `task/006-providers`, containing this handoff.
+- Commit — `1653782` fast-forwarded into `main` with owner approval. The main-only baseline passed 95 tests, both Ruff checks, and the lock check.
 - Blockers — None in the mocked acceptance scope. Live model IDs and credentials were not exercised. Any later live smoke test requires an explicit opt-in and separately supplied credentials.
-- Next action — Owner reviews the adapter commit.
+- Next action — Gateway integration remains dependent on its other prerequisite tasks.

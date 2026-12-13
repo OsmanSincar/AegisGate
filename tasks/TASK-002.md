@@ -1,5 +1,5 @@
 # TASK-002 — Storage and Compose
-Status: REVIEW | Preferred agent: Antigravity | Dependencies: 001
+Status: DONE | Preferred agent: Antigravity | Dependencies: 001
 ## Scope
 Redis/PostgreSQL lifecycle, schema and migrations, readiness helper; select verified ONNX vector dimension with owner before migration.
 ## Allowed writes
@@ -17,6 +17,15 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline ruff check app tests` — exit 0, 0 violations (`ruff check app tests infra` also exit 0, 0 violations).
 - `uv run --locked --offline ruff format --check app tests` — exit 0, 16 files already formatted (`ruff format --check app tests infra` exit 0, 18 files formatted).
 - `docker compose -f compose.yaml --profile app config -q` — exit 0.
-- Commit — recorded on `task/002-storage` HEAD (see branch log).
+- Commit — `245dae4` integrated in main merge `aa72be2`.
 - Blockers — none. ONNX model loading/inference remains deferred to TASK-008 as scoped.
-- Next action — Owner review and merge `task/002-storage` into `main`, then update `docs/STATUS.md` and `docs/ROADMAP.md`.
+- Next action — TASK-004, TASK-007 and TASK-011 are ready for assignment.
+
+## Main integration verification
+
+- `uv lock --check --offline` — exit 0. All 31 locked package versions match the inputs. HTTPX, psycopg and Redis are runtime dependencies.
+- `docker compose -f compose.yaml --profile app config -q` — exit 0. Docker Engine 29.10.1 was reachable.
+- `uv run --locked --offline python -m pytest -q -r s` — exit 0, 102 passed and 0 skipped, including all 3 isolated PostgreSQL/pgvector and Redis Compose integration tests. The migration CLI applied the schema on the first invocation, skipped it on the second, and detected a changed checksum.
+- `uv run --locked --offline ruff check app tests infra` — exit 0, 0 violations.
+- `uv run --locked --offline ruff format --check app tests infra` — exit 0, 30 files.
+- Windows runtime check — exit 0. The storage launcher used `_WindowsSelectorEventLoop` on Python 3.12.0. It now uses [asyncio.Runner](https://docs.python.org/3.11/library/asyncio-runner.html#asyncio.Runner) so the loop factory is also supported by Python 3.11.

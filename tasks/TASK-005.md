@@ -1,5 +1,5 @@
 # TASK-005 — Resilience engine
-Status: BLOCKED | Preferred agent: Codex | Dependencies: 003
+Status: READY | Preferred agent: Codex | Dependencies: 003
 ## Scope
 Bounded deadline, retry, fallback, breaker state machine and cancellation.
 ## Allowed writes

@@ -1,5 +1,5 @@
 # TASK-006 — Real provider adapters
-Status: BLOCKED | Preferred agent: Antigravity | Dependencies: 003
+Status: READY | Preferred agent: Antigravity | Dependencies: 003
 ## Scope
 Implement HTTP adapters with configurable models; mocked transport tests; no automatic live calls.
 ## Allowed writes

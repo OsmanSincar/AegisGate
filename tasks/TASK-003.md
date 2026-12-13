@@ -1,5 +1,5 @@
 # TASK-003 — Provider contracts and mock
-Status: REVIEW | Preferred agent: Codex | Dependencies: 001
+Status: DONE | Preferred agent: Codex | Dependencies: 001
 ## Scope
 Implement provider request/response/error contracts and deterministic mock/chaos provider.
 ## Allowed writes
@@ -18,6 +18,6 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline python -m pytest -q` — exit 0, 13 tests passed.
 - `uv run --locked --offline ruff check app tests` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests` — exit 0, 8 files already formatted.
-- Commit — TASK-003 provider and mock commit on `task/003-providers`, containing this handoff.
+- Commit — `4cd3097`, fast-forwarded into `main` with owner approval.
 - Blockers — None. All verification was offline.
-- Next action — Owner reviews the provider and mock commit.
+- Next action — Owner may assign TASK-005 and TASK-006.

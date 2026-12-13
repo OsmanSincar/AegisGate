@@ -5,10 +5,10 @@ Owner updates this board only after assignment/merge.
 |---|---|---|---|---|
 | 001 | Bootstrap | Codex | — | DONE |
 | 002 | Storage and Compose | Antigravity | 001 | READY |
-| 003 | Provider contracts and mock | Codex | 001 | READY |
+| 003 | Provider contracts and mock | Codex | 001 | DONE |
 | 004 | Authentication and rate limit | Antigravity | 002 | BLOCKED |
-| 005 | Resilience engine | Codex | 003 | BLOCKED |
-| 006 | Real provider adapters | Antigravity | 003 | BLOCKED |
+| 005 | Resilience engine | Codex | 003 | READY |
+| 006 | Real provider adapters | Antigravity | 003 | READY |
 | 007 | Exact cache and policy | Codex | 002 | BLOCKED |
 | 008 | Local embeddings and L2 cache | Codex | 002,007 | BLOCKED |
 | 009 | Metrics | Antigravity | 002,004 | BLOCKED |

@@ -36,4 +36,12 @@ curl.exe --fail --location --output "$modelDir/tokenizer.json" "$base/tokenizer.
 - `uv lock --check --offline` — exit 0, 47 packages resolved.
 - Commit — TASK-008 semantic cache commit on `task/008-semantic-cache`, containing this handoff.
 - Blockers — None. Model assets are ignored by Git. No real LLM calls were made.
-- Next action — Owner reviews TASK-008.
+- Next action — Owner reviews TASK-008 and the model initialization follow-up.
+
+## Model initialization follow-up
+
+- Startup — Use `await SemanticCache.start(postgres, model_dir=...)` once when constructing the component. Missing or invalid local files disable L2 and emit one fixed warning without the path, model data or exception details.
+- Degraded behavior — The same tenant policy and exact cache handle requests while L2 is unavailable. A warm entry remains `HIT-L1`. An eligible L1 miss invokes generation and can populate L1. Requests do not retry model loading. Inference failures after a successful start retain the existing bypass behavior.
+- Focused verification — `uv run --locked --offline python -m pytest -q -r s tests/cache/test_semantic.py -k 'start or embedding_error'` exited 0 with 4 passed and 4 deselected. The new cases cover missing and invalid model startup, sanitized logging, L1 HIT and MISS with MockProvider, and a real ONNX/pgvector hit through the successful startup path.
+- Full verification — `uv run --locked --offline python -m pytest -q -r s` exited 0 with 130 passed and 0 skipped. `uv run --locked --offline ruff check app tests infra scripts` exited 0 with 0 violations. `uv run --locked --offline ruff format --check app tests infra scripts` exited 0 with 46 files formatted. `uv lock --check --offline` exited 0 with 47 packages resolved.
+- Follow-up files — `app/cache/semantic.py`, `tests/cache/test_semantic.py` and this card. The gateway assembly remains in TASK-010.

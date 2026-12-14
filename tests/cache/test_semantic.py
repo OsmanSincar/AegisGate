@@ -1,11 +1,15 @@
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from math import sqrt
-from unittest.mock import AsyncMock
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+import pytest
 from test_embedding import embedding_service as embedding_service
 
 from app.cache import (
+    CacheEntry,
     CacheMode,
     CacheOutcome,
     CachePolicy,
@@ -16,13 +20,22 @@ from app.cache.embedding import EmbeddingService, EmbeddingUnavailable
 from app.cache.exact import exact_cache_key
 from app.cache.semantic import SemanticCache
 from app.providers import (
+    MockProvider,
+    MockStep,
     ProviderMessage,
     ProviderRequest,
     ProviderResponse,
     ProviderUsage,
 )
 from app.security.auth import TenantContext
-from app.storage import StorageConfig, StorageManager, run_async, storage_lifespan
+from app.storage import (
+    RedisStore,
+    StorageConfig,
+    StorageManager,
+    run_async,
+    storage_lifespan,
+)
+from app.storage.postgres import PostgresPool
 from tests.storage.test_storage_integration import (
     isolated_storage_config as isolated_storage_config,
 )
@@ -390,5 +403,133 @@ def test_pgvector_expiry_misses_with_an_identical_vector(
                 and expired.response.text == "new answer"
             )
             assert generate.await_count == 2
+
+    run_async(run())
+
+
+@pytest.mark.parametrize("invalid_model", [False, True], ids=["missing", "invalid"])
+def test_start_without_model_preserves_l1_hits_and_generation(
+    isolated_storage_config: StorageConfig,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    invalid_model: bool,
+) -> None:
+    model_dir = tmp_path / "private-model-directory"
+    if invalid_model:
+        model_dir.mkdir()
+        (model_dir / "model.onnx").write_bytes(b"not the pinned model")
+
+    async def run() -> None:
+        tenant = _tenant()
+        warm_request, fresh_request = _request(), _request(PARAPHRASE)
+        policy = CachePolicy(
+            version="policy",
+            faq_allowlist={
+                tenant.tenant_id: {
+                    canonical_request_hash(request): "opening"
+                    for request in (warm_request, fresh_request)
+                }
+            },
+        )
+        redis = RedisStore(isolated_storage_config)
+        await redis.open()
+        try:
+            exact = ExactCache(redis)
+            with patch.object(
+                EmbeddingService, "load", wraps=EmbeddingService.load
+            ) as load:
+                semantic = await SemanticCache.start(
+                    PostgresPool(isolated_storage_config), model_dir=model_dir
+                )
+                warm_key = exact_cache_key(
+                    tenant,
+                    warm_request,
+                    routing_policy_version="route",
+                    policy_version=policy.version,
+                )
+                await exact.put(
+                    warm_key,
+                    CacheEntry(
+                        RESPONSE, datetime.now(UTC) + timedelta(seconds=30), "opening"
+                    ),
+                    ttl_s=30,
+                )
+                mock_provider = MockProvider([MockStep(text="fresh answer")])
+                dispatch = AsyncMock(wraps=mock_provider.generate)
+
+                async def generate() -> ProviderResponse:
+                    return await dispatch(fresh_request, timeout_s=1)
+
+                options = dict(
+                    generate=generate,
+                    policy=policy,
+                    routing_policy_version="route",
+                    mode=CacheMode.SEMANTIC,
+                )
+                hit = await semantic.resolve(exact, tenant, warm_request, **options)
+                assert hit.outcome is CacheOutcome.HIT_L1
+                assert hit.response == replace(RESPONSE, usage=None)
+                dispatch.assert_not_awaited()
+
+                miss = await semantic.resolve(exact, tenant, fresh_request, **options)
+                assert miss.outcome is CacheOutcome.MISS
+                assert miss.response.text == "fresh answer"
+                next_hit = await semantic.resolve(
+                    exact, tenant, fresh_request, **options
+                )
+                assert next_hit.outcome is CacheOutcome.HIT_L1
+                assert next_hit.response.text == "fresh answer"
+                dispatch.assert_awaited_once()
+                load.assert_awaited_once()
+        finally:
+            await redis.close()
+
+    run_async(run())
+    records = [
+        record for record in caplog.records if record.name == "app.cache.semantic"
+    ]
+    assert [(record.getMessage(), record.exc_info) for record in records] == [
+        ("Semantic cache disabled: local embedding model unavailable", None)
+    ]
+
+
+def test_start_with_valid_model_preserves_semantic_hit(
+    isolated_storage_config: StorageConfig, embedding_service: EmbeddingService
+) -> None:
+    async def run() -> None:
+        tenant = _tenant()
+        original, paraphrase = _request(), _request(PARAPHRASE)
+        policy = CachePolicy(
+            version="policy",
+            faq_allowlist={
+                tenant.tenant_id: {
+                    canonical_request_hash(request): "opening"
+                    for request in (original, paraphrase)
+                }
+            },
+        )
+        generate = AsyncMock(return_value=RESPONSE)
+        async with storage_lifespan(
+            isolated_storage_config, run_migrations=True
+        ) as storage:
+            await _add_tenants(storage, tenant)
+            exact = ExactCache(storage.redis)
+            with patch.object(
+                EmbeddingService, "load", return_value=embedding_service
+            ) as load:
+                semantic = await SemanticCache.start(storage.postgres)
+                options = dict(
+                    generate=generate,
+                    policy=policy,
+                    routing_policy_version="route",
+                    mode=CacheMode.SEMANTIC,
+                )
+                miss = await semantic.resolve(exact, tenant, original, **options)
+                hit = await semantic.resolve(exact, tenant, paraphrase, **options)
+                assert miss.outcome is CacheOutcome.MISS
+                assert hit.outcome is CacheOutcome.HIT_L2
+                assert hit.response == replace(RESPONSE, usage=None)
+                generate.assert_awaited_once()
+                load.assert_awaited_once()
 
     run_async(run())

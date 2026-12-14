@@ -1,10 +1,12 @@
 import asyncio
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from math import hypot, isclose, isfinite
-from typing import Protocol
+from pathlib import Path
+from typing import Protocol, Self
 from uuid import UUID, uuid4
 
 from psycopg import Error as PostgresError
@@ -12,7 +14,11 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import PoolClosed
 from pydantic import TypeAdapter
 
-from app.cache.embedding import EmbeddingUnavailable
+from app.cache.embedding import (
+    DEFAULT_MODEL_DIR,
+    EmbeddingService,
+    EmbeddingUnavailable,
+)
 from app.cache.exact import CacheUnavailable, ExactCache, exact_cache_key
 from app.cache.policy import CachePolicy, _generation_params, _hash_json
 from app.cache.types import CacheEntry, CacheMode, CacheOutcome, ExactCacheResult
@@ -21,6 +27,7 @@ from app.security.auth import TenantContext
 from app.storage.config import EMBEDDING_DIMENSION
 from app.storage.postgres import PostgresPool
 
+_LOGGER = logging.getLogger(__name__)
 _RESPONSE = TypeAdapter(ProviderResponse)
 
 
@@ -49,7 +56,7 @@ class SemanticCache:
     def __init__(
         self,
         postgres: PostgresPool,
-        embedding: _Embedder,
+        embedding: _Embedder | None,
         *,
         ttl_s: int = 300,
         threshold: float = 0.92,
@@ -69,11 +76,39 @@ class SemanticCache:
         self._threshold = threshold
         self._timeout_s = timeout_s
 
+    @classmethod
+    async def start(
+        cls,
+        postgres: PostgresPool,
+        *,
+        model_dir: Path = DEFAULT_MODEL_DIR,
+        embedding_concurrency: int = 1,
+        embedding_timeout_s: float = 2,
+        ttl_s: int = 300,
+        threshold: float = 0.92,
+        timeout_s: float = 0.25,
+    ) -> Self:
+        """Load the optional L2 model once and keep L1 available on failure."""
+        try:
+            embedding = await EmbeddingService.load(
+                model_dir,
+                concurrency=embedding_concurrency,
+                timeout_s=embedding_timeout_s,
+            )
+        except EmbeddingUnavailable:
+            _LOGGER.warning(
+                "Semantic cache disabled: local embedding model unavailable"
+            )
+            embedding = None
+        return cls(
+            postgres, embedding, ttl_s=ttl_s, threshold=threshold, timeout_s=timeout_s
+        )
+
     async def find(
         self, context: SemanticScope, embedding: tuple[float, ...]
     ) -> CacheEntry | None:
         vector = _vector(embedding)
-        if not self._postgres.is_open:
+        if self._embedding is None or not self._postgres.is_open:
             raise SemanticCacheUnavailable()
         try:
             async with asyncio.timeout(self._timeout_s):
@@ -138,7 +173,7 @@ class SemanticCache:
             "provider": entry.answer.provider,
             "finish_reason": entry.answer.finish_reason,
         }
-        if not self._postgres.is_open:
+        if self._embedding is None or not self._postgres.is_open:
             raise SemanticCacheUnavailable()
         try:
             async with asyncio.timeout(self._timeout_s):
@@ -178,7 +213,7 @@ class SemanticCache:
         mode: CacheMode = CacheMode.OFF,
     ) -> ExactCacheResult:
         """Resolve L1 then approved L2 after authentication and rate limiting."""
-        if mode is not CacheMode.SEMANTIC:
+        if mode is not CacheMode.SEMANTIC or self._embedding is None:
             return await exact.resolve(
                 tenant,
                 request,

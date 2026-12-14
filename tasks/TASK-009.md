@@ -1,5 +1,5 @@
 # TASK-009 — Metrics
-Status: REVIEW | Preferred agent: Codex | Dependencies: 002,004
+Status: DONE | Preferred agent: Codex | Dependencies: 002,004
 ## Scope
 Tenant scoped metrics and honest token/cost recording.
 ## Allowed writes
@@ -17,6 +17,6 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline python -m pytest -q` — exit 0, 113 passed in 17.16s.
 - `uv run --locked --offline ruff check app tests` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests` — exit 0, 40 files already formatted.
-- Commit — recorded on `task/009-metrics` HEAD (see branch log).
+- Commit — `15506bd`, merged into `main` via `34205bc` with owner approval. Post-merge verification on `main`: `uv run --locked --offline python -m pytest -q` (exit 0, 124 passed, 0 skipped), `ruff check app tests` (exit 0, 0 violations), `ruff format --check app tests` (exit 0, 46 files), `uv lock --check --offline` (exit 0, 31 packages).
 - Blockers — none.
-- Next action — Owner review and merge `task/009-metrics` into `main`, then update `docs/STATUS.md` and `docs/ROADMAP.md`.
+- Next action — Closed (`DONE`); TASK-010 remains `BLOCKED` until TASK-008 completes.

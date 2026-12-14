@@ -11,7 +11,7 @@ Owner updates this board only after assignment/merge.
 | 006 | Real provider adapters | Antigravity | 003 | DONE |
 | 007 | Exact cache and policy | Codex | 002 | DONE |
 | 008 | Local embeddings and L2 cache | Codex | 002,007 | READY |
-| 009 | Metrics | Codex | 002,004 | READY |
+| 009 | Metrics | Codex | 002,004 | DONE |
 | 010 | Gateway integration | Codex | 004,005,006,007,008,009 | BLOCKED |
 | 011 | CI | Antigravity | 002,003 | READY |
 | 012 | Benchmark harness | Codex | 003,005,007 | READY |

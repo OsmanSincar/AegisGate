@@ -1,6 +1,6 @@
 # AegisGate V1 Validation and Benchmark Report
 
-> **Honesty & Scope Notice:** All load tests and latency/throughput measurements below used the **real FastAPI gateway (`app.main.create_app`), real isolated Docker Compose PostgreSQL 16 + pgvector, real Redis 7, and real CPU ONNX (`intfloat/multilingual-e5-small`, 384d)**, paired with **deterministic `MockProvider` / `Chaos` upstreams** (`simulated: true`). These numbers **must not** be presented as live Gemini/Groq API latency or real dollar savings. Live Gemini/Groq opt-in smoke tests were **not** executed because no live credentials or owner opt-in for paid calls were provided.
+> **Honesty & Scope Notice:** All load tests and latency/throughput benchmarks below used the **real FastAPI gateway (`app.main.create_app`), real isolated Docker Compose PostgreSQL 16 + pgvector, real Redis 7, and real CPU ONNX (`intfloat/multilingual-e5-small`, 384d)**, paired with **deterministic `MockProvider` / `Chaos` upstreams** (`simulated: true`). These benchmark numbers **must not** be presented as live Gemini/Groq API performance or real dollar savings. Separate opt-in single-request **direct provider adapter** smoke tests for Gemini and Groq are recorded in Section 7.
 
 ## 1. Test Environment & Software Versions
 
@@ -96,8 +96,24 @@ uv run --locked --python 3.11 --isolated python -m pytest -q tests/test_health.p
 uv run --locked --offline python -m scripts.benchmark.runner --scenario l1_exact --host http://127.0.0.1:8000 --seed 101 --users 4 --spawn-rate 4 --warmup-s 1 --duration-s 4 --provider-mode mock --output-json docs/results/raw/l1_exact_run1.json
 ```
 
-## 7. Open / Deferred Items
+## 7. Opt-In Live Provider Adapter Smoke Tests & Remote CI Verification
 
-- **Live Gemini / Groq Opt-In Smoke Tests:** Not executed (requires owner opt-in and live `GEMINI_API_KEY` / `GROQ_API_KEY`).
-- **Remote GitHub Actions Run:** Not executed yet (awaits repository push); local equivalent `scripts/ci_check.ps1` passed on CPython `3.12.0`.
-- **Gateway `Dockerfile` Image Build:** Not executed during this validation pass (`compose.yaml --profile app config` and isolated `postgres`/`redis` containers were verified).
+### 7.1 Direct Live Provider Adapter Smoke Tests (`simulated=false`, Separate from Benchmarks)
+
+Executed with owner opt-in under free quota directly against `GeminiProvider.generate` and `GroqProvider.generate` (`cache=off`, no automatic retry or fallback, `temperature=0`, prompt `"Reply with exactly: OK"`, metrics built via `MetricsService.build_record` with `simulated=false`, `estimated_cost=null`, zero raw prompt/key persistence):
+
+| Provider Adapter | Model (`selected` -> `actual`) | `max_tokens` | `finish_reason` | Reply | Latency (ms) | Usage (`prompt` / `completion` / `total`) | Outcome |
+|---|---|---:|---|---|---:|---|---|
+| `GeminiProvider` | `gemini-2.5-flash` -> `gemini-3.5-flash-lite` | `32` | `stop` | `"OK"` | `1904.21` | `6 / 1 / 7` | PASS |
+| `GroqProvider` (initial) | `openai/gpt-oss-20b` -> `openai/gpt-oss-20b` | `32` | `length` | `""` | `301.42` | `76 / 32 / 108` | Incomplete: reasoning tokens consumed the 32-token budget before visible output (protected from caching by `is_cacheable_response`) |
+| `GroqProvider` (follow-up) | `openai/gpt-oss-20b` -> `openai/gpt-oss-20b` | `256` | `stop` | `"OK"` | `325.28` | `76 / 41 / 117` | PASS |
+
+- **Scope boundary:** These single-request smoke checks validate the **live provider adapters and metric builder** only. They do **not** represent full live-provider HTTP gateway load testing or live production failover measurements.
+
+### 7.2 Remote GitHub Actions CI & Container Build Verification
+
+- **GitHub Actions CI (`main` at `d1403c9`, run `49316989447`):** All 3 jobs passed (`conclusion: success`, `0` failed steps):
+  - `Lint, format, lock, and Compose config`: `success`
+  - `Unit and isolated integration tests (Python 3.11)`: `success` (full Compose/pgvector/Redis/ONNX/E2E/Locust suite, zero skips)
+  - `Unit and isolated integration tests (Python 3.12)`: `success` (full Compose/pgvector/Redis/ONNX/E2E/Locust suite, zero skips)
+- **Gateway `Dockerfile` Image Build:** Verified during TASK-014 via `docker compose --profile app up -d --build --wait postgres redis gateway` -> all 3 containers `Healthy`, `GET /health/live` (`{"status":"ok"}`), `GET /health/ready` (`{"status":"ready","dependencies":{"postgres":"ok","redis":"ok"}}`), cleanly torn down via `down -v --remove-orphans --rmi local`.

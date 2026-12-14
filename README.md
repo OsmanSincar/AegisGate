@@ -238,6 +238,18 @@ Response headers include `X-Request-ID`, `X-Cache` (`HIT-L1`, `HIT-L2`, `MISS`, 
 - **True Negatives (`TN` / `BYPASS`):** `6` / `6` negative, negated, number-changed, and ambiguous controls
 - **False Positives (`FP` / wrong `HIT-L2`):** `0` / `6`
 
+## Opt-In Live Provider Adapter Smoke Tests (Separate from Benchmarks)
+
+Direct single-request opt-in smoke tests were executed against the real `GeminiProvider` and `GroqProvider` HTTP adapters (`cache=off`, no automatic retry/fallback, `simulated=false`, unknown pricing -> `estimated_cost=null`, verified secret-free metric records):
+
+| Provider Adapter | Model (`selected` -> `actual`) | Request Budget | `finish_reason` | Reply | Latency (ms) | Usage (`prompt` / `completion` / `total`) | Notes |
+|---|---|---|---|---|---:|---|---|
+| `GeminiProvider` | `gemini-2.5-flash` -> `gemini-3.5-flash-lite` | `max_tokens=32` | `stop` | `"OK"` | `1904.21` | `6 / 1 / 7` | Passed on first live request |
+| `GroqProvider` (attempt 1) | `openai/gpt-oss-20b` -> `openai/gpt-oss-20b` | `max_tokens=32` | `length` | `""` | `301.42` | `76 / 32 / 108` | Reasoning tokens filled the 32-token budget before visible output; incomplete response (excluded from cache by `is_cacheable_response`) |
+| `GroqProvider` (attempt 2) | `openai/gpt-oss-20b` -> `openai/gpt-oss-20b` | `max_tokens=256` | `stop` | `"OK"` | `325.28` | `76 / 41 / 117` | Passed with complete visible reply |
+
+> **Scope Distinction:** These single-request checks verify the **provider adapters and metric record builder directly** against live Gemini and Groq endpoints. They are **not** full live HTTP gateway load tests and are kept strictly separate from the simulated Locust benchmarks above.
+
 ## Reproducing Tests & Benchmarks
 
 ```powershell
@@ -263,8 +275,7 @@ uv run --locked --offline python -m scripts.benchmark.runner --scenario l1_exact
 - **Single-Worker Breaker State:** Circuit breaker state is in-process (`app/resilience/breaker.py`); multi-worker breaker consistency is not claimed in V1.
 - **V1 Scope Boundaries:** No streaming (`stream=true` rejected with `422`), tool calling, multimodal inputs, cross-encoder/NLI reranking, Grafana/UI dashboard, or intelligent model routing (deferred to V2).
 - **Semantic Cache Boundaries:** Evaluated on `N = 14` curated queries (`0 FP`, `2 FN`); zero false hits on this dataset does not guarantee zero false hits on arbitrary text.
-- **Unverified / Pending External Items:**
-  - **Live Gemini / Groq Smoke Tests:** Not executed (require explicit owner opt-in and live API credentials).
-  - **Remote GitHub Actions CI:** `.github/workflows/ci.yml` is validated locally and mirrored by `scripts/ci_check.ps1`, but remote runner execution on GitHub awaits repository push.
-  - **Python 3.11 Integration Matrix:** CPython `3.11.18` passed the `127`-test non-Docker unit subset locally; the full `191`-test Compose/ONNX/E2E suite ran on CPython `3.12.0` (and is configured for both `3.11` and `3.12` in `.github/workflows/ci.yml`).
-  - **Simulated Benchmarks Only:** All performance metrics reflect local deterministic Mock/Chaos providers (`simulated=true`), not live upstream APIs.
+- **Current Verification Status:**
+  - **GitHub Actions CI (Remote, Python 3.11 & 3.12):** Verified `success` on `main` (`d1403c9`, run `49316989447`) across `lint-and-lock`, `Unit and isolated integration tests (Python 3.11)`, and `Unit and isolated integration tests (Python 3.12)` with zero skipped tests.
+  - **Live Provider Adapter Smoke Tests:** Verified via single opt-in requests directly against `GeminiProvider` and `GroqProvider` (see table above). Full end-to-end live-provider HTTP gateway traffic and live failover were not load-tested.
+  - **Simulated Benchmarks Only:** All Locust throughput/latency tables reflect local deterministic Mock/Chaos providers (`simulated=true`), not live upstream API performance.

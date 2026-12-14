@@ -1,5 +1,5 @@
 # TASK-012 — Benchmark harness
-Status: BLOCKED | Preferred agent: Antigravity | Dependencies: 003,005,007
+Status: READY | Preferred agent: Codex | Dependencies: 003,005,007
 ## Scope
 Locust scenarios and deterministic local mock workload; fail closed for live endpoints.
 ## Allowed writes

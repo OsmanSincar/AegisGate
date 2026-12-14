@@ -1,5 +1,5 @@
 # TASK-008 — Local embeddings and L2 cache
-Status: BLOCKED | Preferred agent: Codex | Dependencies: 002,007
+Status: READY | Preferred agent: Codex | Dependencies: 002,007
 ## Scope
 Pinned local model, bounded off-loop inference, filtered cosine search, policy validation, expiry.
 ## Allowed writes

@@ -1,5 +1,5 @@
 # TASK-007 — Exact cache and policy
-Status: REVIEW | Preferred agent: Codex | Dependencies: 002
+Status: DONE | Preferred agent: Codex | Dependencies: 002
 ## Scope
 Canonical hashing, isolation, TTL, eligibility and curated FAQ policy.
 ## Allowed writes
@@ -20,6 +20,6 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 42 files already formatted.
 - `uv lock --check --offline` — exit 0, 31 packages resolved.
-- Commit — TASK-007 L1 and cache policy commit on `task/007-exact-cache`, containing this handoff.
+- Commit — `671d7f0` fast-forwarded into `main` after cache isolation and policy review. On `main`, 118 pytest tests passed with no skips, both Ruff checks passed, and the 31-package lock checked successfully. Additional local checks confirmed that unapproved opt-ins avoid Redis and a Redis write failure preserves the generated response.
 - Blockers — None. No real LLM calls were used.
-- Next action — Owner reviews TASK-007.
+- Next action — TASK-008 and TASK-012 are ready for assignment.

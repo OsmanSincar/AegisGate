@@ -1,5 +1,5 @@
 # TASK-010 — Gateway integration
-Status: REVIEW | Preferred agent: Codex | Dependencies: 004,005,006,007,008,009
+Status: DONE | Preferred agent: Codex | Dependencies: 004,005,006,007,008,009
 ## Scope
 Compose full flow, wire readiness, routes and cache promotion; no contract drift.
 ## Allowed writes
@@ -20,9 +20,16 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 58 files already formatted.
 - `uv lock --check --offline` — exit 0, 47 packages resolved by the local CI script.
-- Commit — `e5b92ae` (gateway integration) plus takeover fix commit on `task/010-gateway`.
+- Commit — `e5b92ae` (gateway integration), `b6c5767` (shared L1/L2 incomplete-response cache guard), and `f2f1dc8` (owner-approved `app/resilience/router.py` deadline-boundary fix + 3 injected-clock regression tests in `tests/resilience/test_router.py`), merged into `main` via `53828af` preserving TASK-012 and the 78-package `uv.lock`.
 - Blockers — None. No real LLM calls were made.
-- Next action — Owner reviews TASK-010 (note: takeover fix touches `app/cache/policy.py`, `app/cache/exact.py`, `app/cache/semantic.py` for shared L1/L2 response eligibility per owner takeover direction).
+- Next action — Closed (`DONE`); TASK-013 is now `READY`.
+
+## Main integration verification
+
+- `scripts/ci_check.ps1 -PythonVersion 3.12 -UvPath <uv.exe> -Offline` with `AEGISGATE_TEST_MODEL_DIR` — exit 0, `189 passed in 71.63s` (`total=189 skipped=0 failures=0 errors=0`), including real CPU ONNX, PostgreSQL/pgvector, Redis Compose, Locust smoke harness, gateway integration, and router deadline-boundary regression tests.
+- `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
+- `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 69 files already formatted.
+- `uv lock --check --offline` — exit 0, 78 packages resolved.
 
 ## Takeover follow-up (incomplete response caching fix)
 

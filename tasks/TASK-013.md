@@ -1,5 +1,5 @@
 # TASK-013 — V1 validation and measurements
-Status: BLOCKED | Preferred agent: Codex | Dependencies: 010,011,012
+Status: READY | Preferred agent: Codex | Dependencies: 010,011,012
 ## Scope
 Run complete test matrix and repeated benchmarks; opt-in live smoke only with owner approval and configured credentials.
 ## Allowed writes

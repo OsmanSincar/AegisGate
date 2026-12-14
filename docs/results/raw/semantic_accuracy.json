@@ -1,0 +1,98 @@
+{
+  "simulated": true,
+  "model": "intfloat/multilingual-e5-small (CPU ONNX, 384d, threshold=0.92)",
+  "positive_total": 8,
+  "true_hits": 6,
+  "false_misses": 2,
+  "negative_and_ambiguous_total": 6,
+  "true_rejections": 6,
+  "false_hits": 0,
+  "positive_cases": [
+    {
+      "intent": "faq.support_hours",
+      "prompt": "What are the customer support hours?",
+      "x_cache": "HIT-L2",
+      "latency_ms": 19.756
+    },
+    {
+      "intent": "faq.support_hours",
+      "prompt": "Could you tell me your customer support hours?",
+      "x_cache": "HIT-L2",
+      "latency_ms": 18.919
+    },
+    {
+      "intent": "faq.support_hours",
+      "prompt": "When is customer support open?",
+      "x_cache": "MISS",
+      "latency_ms": 52.123
+    },
+    {
+      "intent": "faq.support_hours",
+      "prompt": "Could you tell me the support operating hours?",
+      "x_cache": "HIT-L2",
+      "latency_ms": 19.387
+    },
+    {
+      "intent": "faq.password_reset",
+      "prompt": "How can I reset my account password?",
+      "x_cache": "HIT-L2",
+      "latency_ms": 18.538
+    },
+    {
+      "intent": "faq.password_reset",
+      "prompt": "What steps reset a forgotten password?",
+      "x_cache": "HIT-L2",
+      "latency_ms": 16.023
+    },
+    {
+      "intent": "faq.refund_window",
+      "prompt": "What is the refund policy window for annual plans?",
+      "x_cache": "HIT-L2",
+      "latency_ms": 17.899
+    },
+    {
+      "intent": "faq.refund_window",
+      "prompt": "How many days do I have to request an annual refund?",
+      "x_cache": "MISS",
+      "latency_ms": 52.784
+    }
+  ],
+  "negative_cases": [
+    {
+      "category": "negation",
+      "prompt": "When is customer support NOT open?",
+      "x_cache": "BYPASS",
+      "latency_ms": 41.952
+    },
+    {
+      "category": "number_change",
+      "prompt": "What is the refund window for 90-day enterprise plans?",
+      "x_cache": "BYPASS",
+      "latency_ms": 45.739
+    },
+    {
+      "category": "different_intent",
+      "prompt": "Delete my account and revoke all keys immediately.",
+      "x_cache": "BYPASS",
+      "latency_ms": 46.393
+    },
+    {
+      "category": "ambiguous",
+      "prompt": "How do I change the limit for order #48291?",
+      "x_cache": "BYPASS",
+      "latency_ms": 47.199
+    },
+    {
+      "category": "negation_password",
+      "prompt": "Do NOT reset my account password.",
+      "x_cache": "BYPASS",
+      "latency_ms": 46.723
+    },
+    {
+      "category": "number_change_hours",
+      "prompt": "What are the 24-hour VIP customer support hours?",
+      "x_cache": "BYPASS",
+      "latency_ms": 46.76
+    }
+  ]
+}

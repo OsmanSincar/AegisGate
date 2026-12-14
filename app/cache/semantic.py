@@ -20,7 +20,12 @@ from app.cache.embedding import (
     EmbeddingUnavailable,
 )
 from app.cache.exact import CacheUnavailable, ExactCache, exact_cache_key
-from app.cache.policy import CachePolicy, _generation_params, _hash_json
+from app.cache.policy import (
+    CachePolicy,
+    _generation_params,
+    _hash_json,
+    is_cacheable_response,
+)
 from app.cache.types import CacheEntry, CacheMode, CacheOutcome, ExactCacheResult
 from app.providers.base import ProviderRequest, ProviderResponse
 from app.security.auth import TenantContext
@@ -153,7 +158,9 @@ class SemanticCache:
             )
         except (TypeError, ValueError):
             raise SemanticCacheUnavailable() from None
-        if entry.expires_at <= datetime.now(UTC) or answer.finish_reason != "stop":
+        if entry.expires_at <= datetime.now(UTC) or not is_cacheable_response(
+            entry.answer
+        ):
             return None
         return entry
 
@@ -164,7 +171,7 @@ class SemanticCache:
             raise ValueError("Semantic entry must match its approved intent")
         now = datetime.now(UTC)
         expires_at = min(entry.expires_at, now + timedelta(seconds=self._ttl_s))
-        if expires_at <= now or entry.answer.finish_reason != "stop":
+        if expires_at <= now or not is_cacheable_response(entry.answer):
             return
         vector = _vector(embedding)
         answer = {

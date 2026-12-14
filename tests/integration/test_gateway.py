@@ -702,3 +702,88 @@ def test_api_half_open_allows_only_one_probe_and_recovers(
                 assert (await gateway.chat()).headers["X-Provider"] == "mock-primary"
 
     run_async(run())
+
+
+@pytest.mark.parametrize("mode", ["exact", "semantic"])
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [
+        pytest.param("length", "partial answer", id="length"),
+        pytest.param("", "missing finish reason", id="missing-reason"),
+        pytest.param("unknown", "uncertain answer", id="unknown-reason"),
+        pytest.param("error", "failed completion", id="failed-completion"),
+        pytest.param("stop", "  ", id="empty-answer"),
+    ],
+)
+def test_incomplete_provider_response_is_not_cached(
+    isolated_storage_config: StorageConfig, mode: str, reason: str, text: str
+) -> None:
+    model_dir = Path(os.environ.get("AEGISGATE_TEST_MODEL_DIR", str(DEFAULT_MODEL_DIR)))
+
+    async def run() -> None:
+        steps = (
+            MockStep(text=text, finish_reason=reason, usage=USAGE),
+            MockStep(text="complete answer", usage=USAGE),
+        )
+        async with _gateway(
+            isolated_storage_config, primary_steps=steps, model_dir=model_dir
+        ) as gateway:
+            services = gateway.services
+            auth = services.auth
+            assert auth is not None
+            tenant = await auth.authenticate(gateway.keys[0])
+            key = exact_cache_key(
+                tenant,
+                _request(),
+                routing_policy_version=services.route_policy_version,
+                policy_version=services.cache_policy.version,
+            )
+
+            first = await gateway.chat(mode=mode)
+            assert first.status_code == 200
+            assert first.headers["X-Cache"] == "MISS"
+            assert first.json()["choices"][0]["message"]["content"] == text
+            assert first.json()["choices"][0]["finish_reason"] == reason
+            assert first.json()["usage"]["total_tokens"] == USAGE.total_tokens
+            redis_exists = await services.storage.redis.client.exists(key)
+            async with services.storage.postgres.pool.connection() as conn:
+                cursor = await conn.execute(
+                    "SELECT count(*) FROM semantic_entries WHERE tenant_id = %s",
+                    (tenant.tenant_id,),
+                )
+                assert await cursor.fetchone() == (0,)
+
+            second = await gateway.chat(mode=mode)
+            assert second.status_code == 200
+            assert second.headers["X-Cache"] == "MISS"
+            assert (
+                second.json()["choices"][0]["message"]["content"] == "complete answer"
+            )
+            assert second.json()["choices"][0]["finish_reason"] == "stop"
+            assert not redis_exists
+            assert gateway.primary.await_count == 2
+
+            warmed = await gateway.chat(mode=mode)
+            assert warmed.headers["X-Cache"] == "HIT-L1"
+            assert warmed.json()["usage"] is None
+            if mode == "semantic":
+                paraphrase = await gateway.chat(PARAPHRASE, mode=mode)
+                assert paraphrase.headers["X-Cache"] == "HIT-L2"
+                assert (
+                    paraphrase.json()["choices"][0]["message"]["content"]
+                    == "complete answer"
+                )
+            assert gateway.primary.await_count == 2
+
+            records = await services.metrics.list_tenant_records(tenant)
+            by_id = {row.request_id: row for row in records}
+            for generated in (first, second):
+                row = by_id[generated.headers["X-Request-ID"]]
+                assert row.status == 200 and row.usage is not None
+                assert row.usage.total_tokens == USAGE.total_tokens
+                assert len(row.provider_attempts) == 1
+                assert row.simulated and row.estimated_cost is None
+            hit = by_id[warmed.headers["X-Request-ID"]]
+            assert hit.usage is None and not hit.provider_attempts
+
+    run_async(run())

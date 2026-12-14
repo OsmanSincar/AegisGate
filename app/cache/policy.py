@@ -6,7 +6,7 @@ from hashlib import sha256
 from uuid import UUID
 
 from app.cache.types import CacheMode
-from app.providers.base import ProviderRequest
+from app.providers.base import ProviderRequest, ProviderResponse
 from app.security.auth import TenantContext
 
 _MAX_PARAPHRASES_PER_INTENT = 32
@@ -37,6 +37,11 @@ def canonical_request_hash(request: ProviderRequest) -> str:
             "generation": _generation_params(request),
         }
     )
+
+
+def is_cacheable_response(response: ProviderResponse) -> bool:
+    """Require a complete, nonblank answer in addition to request eligibility."""
+    return response.finish_reason == "stop" and bool(response.text.strip())
 
 
 @dataclass(frozen=True, slots=True)

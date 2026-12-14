@@ -20,6 +20,16 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 58 files already formatted.
 - `uv lock --check --offline` — exit 0, 47 packages resolved by the local CI script.
-- Commit — TASK-010 gateway integration commit on `task/010-gateway`.
+- Commit — `e5b92ae` (gateway integration) plus takeover fix commit on `task/010-gateway`.
 - Blockers — None. No real LLM calls were made.
-- Next action — Owner reviews TASK-010.
+- Next action — Owner reviews TASK-010 (note: takeover fix touches `app/cache/policy.py`, `app/cache/exact.py`, `app/cache/semantic.py` for shared L1/L2 response eligibility per owner takeover direction).
+
+## Takeover follow-up (incomplete response caching fix)
+
+- Agent — Antigravity (takeover after Codex quota limit on `task/010-gateway`).
+- Fix — Added shared `is_cacheable_response(response)` in `app/cache/policy.py` (`finish_reason == "stop"` and non-blank text) and enforced it on both read and write paths of `app/cache/exact.py` (`ExactCache.get`/`put`) and `app/cache/semantic.py` (`SemanticCache.find`/`put`). Preserved user response body, `X-Cache: MISS`, and token/attempt telemetry for incomplete answers.
+- Regression tests — Added parametrized `test_incomplete_provider_response_is_not_cached` in `tests/integration/test_gateway.py` (10 cases: `exact` and `semantic` x `length`, empty reason, `unknown`, `error`, blank text) verifying neither Redis L1 nor pgvector L2 stores incomplete responses while subsequent `stop` responses populate L1/L2 normally.
+- `scripts/ci_check.ps1 -PythonVersion 3.12 -UvPath <uv.exe> -Offline` with `AEGISGATE_TEST_MODEL_DIR` — exit 0, `161 passed in 56.13s` (`total=161 skipped=0 failures=0 errors=0`).
+- `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
+- `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 58 files already formatted.
+- `uv lock --check --offline` — exit 0, 47 packages resolved.

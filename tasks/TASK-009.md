@@ -1,5 +1,5 @@
 # TASK-009 — Metrics
-Status: BLOCKED | Preferred agent: Antigravity | Dependencies: 002,004
+Status: READY | Preferred agent: Codex | Dependencies: 002,004
 ## Scope
 Tenant scoped metrics and honest token/cost recording.
 ## Allowed writes

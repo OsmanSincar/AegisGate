@@ -1,5 +1,5 @@
 # TASK-004 — Authentication and rate limit
-Status: REVIEW | Preferred agent: Codex | Dependencies: 002
+Status: DONE | Preferred agent: Codex | Dependencies: 002
 ## Scope
 API key HMAC, tenant lookup, atomic Redis limiter, fail closed.
 ## Allowed writes
@@ -21,6 +21,6 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 36 files already formatted.
 - `uv run --locked --offline python -m scripts.provision_key --help` — exit 0.
-- Commit — TASK-004 authentication and rate limiting commit on `task/004-auth`, containing this handoff.
+- Commit — `23759bd` fast-forwarded into `main` after security review. On `main`, 107 pytest tests passed with no skips, both Ruff checks passed, and the 31-package lock checked successfully.
 - Blockers — None. The gateway will consume the security services during integration.
-- Next action — Owner reviews TASK-004.
+- Next action — TASK-009 is ready for assignment.

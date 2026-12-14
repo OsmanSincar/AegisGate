@@ -30,10 +30,15 @@ All 12 normative acceptance scenarios from `docs/TEST_STRATEGY.md` were verified
 | 9 | Approved paraphrase -> `HIT-L2`, L1 promotion preserves expiry | `test_e2e_health_cache_isolation_and_rate_limit_over_http`, `test_semantic.py` | PASS (`HIT-L2` -> `HIT-L1`) |
 | 10 | Negation/number/intent/ambiguous -> miss/bypass | `test_e2e_health_cache_isolation_and_rate_limit_over_http`, `semantic_accuracy.json` | PASS (`0` false hits) |
 | 11 | Cross-tenant/user isolation, revoked key `401`, scoped `/metrics` | `test_e2e_health_cache_isolation_and_rate_limit_over_http`, `test_security_integration.py` | PASS |
-| 12 | Concurrent Redis quota never exceeds window limit | `test_e2e_health_cache_isolation_and_rate_limit_over_http`, `concurrent_rate_limit_run1.json` | PASS (exact `4/4` and `30/562`) |
+| 12 | Concurrent Redis quota never exceeds window limit | `test_e2e_health_cache_isolation_and_rate_limit_over_http`, `concurrent_rate_limit_run1.json` | PASS (`4` allowed HTTP `200` + `4` rejected HTTP `429` in E2E; `30` allowed HTTP `200` + `562` rejected HTTP `429` out of `592` requests in Locust) |
 
-- **Clean install & Compose startup:** `uv sync --locked --offline --python 3.12` (74 packages), `docker compose -f compose.yaml --profile app config -q` (exit 0), isolated Compose startup & `GET /health/ready` (`200`, `postgres: ok`, `redis: ok`).
-- **Python 3.11 runtime check:** `uv run --locked --python 3.11 --isolated python -m pytest -q tests/test_health.py tests/providers/ tests/resilience/ tests/cache/test_policy.py tests/observability/test_metrics_unit.py tests/benchmark/test_benchmark_safety_and_workloads.py` -> **exit 0, 127 passed in 3.78s** on CPython `3.11.18`.
+- **Clean install & Docker Compose verification:**
+  - Clean locked Python 3.12 install verified via `uv sync --locked --offline --python 3.12` (74 packages installed in a fresh worktree `.venv`).
+  - `docker compose -f compose.yaml --profile app config -q` exited `0`, and isolated `postgres` (`pgvector/pgvector:pg16`) + `redis` (`redis:7-alpine`) Compose projects started cleanly to `healthy` and passed `GET /health/ready` (`200`, `postgres: ok`, `redis: ok`) before `down -v` teardown.
+  - **Explicit gap:** Full `Dockerfile` image build (`docker compose --profile app build gateway`) was **not** executed during this run; only `compose.yaml --profile app config` validation and isolated `postgres`/`redis` Compose containers were verified.
+- **Python 3.11 runtime compatibility (unit subset only):**
+  - Executed `uv run --locked --python 3.11 --isolated python -m pytest -q tests/test_health.py tests/providers/ tests/resilience/ tests/cache/test_policy.py tests/observability/test_metrics_unit.py tests/benchmark/test_benchmark_safety_and_workloads.py` -> **exit 0, 127 passed in 3.78s** on CPython `3.11.18` (74 locked packages installed).
+  - **Scope note:** This CPython 3.11 run verified the 127-test non-Docker unit/contract subset only; the full 191-test suite (including Docker Compose PostgreSQL/pgvector, Redis, CPU ONNX, and E2E HTTP tests) was executed on CPython `3.12.0` (`191 passed, 0 skipped`).
 
 ## 3. Cold-Start vs Warm Latency (`docs/results/raw/cold_start.json`)
 
@@ -67,15 +72,15 @@ All runs used `primary_delay_ms=25.0`, `fallback_delay_ms=40.0`, `simulated=true
 
 ## 5. Semantic Cache Accuracy Evaluation (`docs/results/raw/semantic_accuracy.json`)
 
-Evaluated on fresh unpromoted queries against real CPU ONNX (`intfloat/multilingual-e5-small`, 384d, cosine threshold `0.92`):
+Evaluated on fresh unpromoted queries against real CPU ONNX (`intfloat/multilingual-e5-small`, 384d, cosine threshold `0.92`) with total sample size **`N = 14`** (`8` positive curated FAQ paraphrases + `6` negative/ambiguous controls):
 
-- **Positive curated FAQ paraphrases (`8` cases):**
-  - **True Hits (`HIT-L2`):** `6 / 8` (`75.0%`), latency `16.023 - 19.756 ms`
-  - **False Misses (`MISS`):** `2 / 8` (`25.0%`) — `"When is customer support open?"` and `"How many days do I have to request an annual refund?"` fell below the conservative `0.92` threshold and safely routed to upstream (`52.123 - 52.784 ms`).
-- **Negative, negated, number-changed, and ambiguous controls (`6` cases):**
-  - **True Rejections (`BYPASS`):** `6 / 6` (`100.0%`)
-  - **False Hits (`HIT-L2`):** `0 / 6` (`0.0%`)
-- **Limitation:** Zero false hits on this 14-query evaluated dataset does **not** guarantee zero false hits on arbitrary out-of-distribution text; semantic caching remains strictly opt-in for curated single-turn FAQ allowlists.
+- **Confusion Matrix Summary (`N = 14`):**
+  - **True Positives (`TP` / `HIT-L2`):** `6` (out of `8` positive paraphrases, `75.0%` recall; latency `16.023 - 19.756 ms`)
+  - **False Positives (`FP` / wrong `HIT-L2`):** `0` (out of `6` negative/ambiguous controls, `0.0%` false-hit rate)
+  - **False Negatives (`FN` / `MISS` on approved paraphrase):** `2` (out of `8` positive paraphrases, `25.0%`) — `"When is customer support open?"` and `"How many days do I have to request an annual refund?"` scored below the conservative `0.92` threshold and safely routed to upstream (`52.123 - 52.784 ms`).
+  - **True Negatives (`TN` / `BYPASS` on negative/ambiguous query):** `6` (out of `6` negative/ambiguous controls, `100.0%` specificity)
+- **Rate-Limit Breakdown (`concurrent_rate_limit_run1.json`):** Out of `592` concurrent requests (6 users, quota `30` req/60s), **`30` requests were allowed with HTTP `200`** (`upstream_call_count = 30`) and **`562` requests were rejected with HTTP `429`** (`0` quota overruns).
+- **Limitation:** `0 FP` on this `N = 14` evaluated dataset does **not** guarantee zero false hits on arbitrary out-of-distribution text; semantic caching remains strictly opt-in for curated single-turn FAQ allowlists.
 
 ## 6. Reproducible Verification Commands
 
@@ -94,4 +99,5 @@ uv run --locked --offline python -m scripts.benchmark.runner --scenario l1_exact
 ## 7. Open / Deferred Items
 
 - **Live Gemini / Groq Opt-In Smoke Tests:** Not executed (requires owner opt-in and live `GEMINI_API_KEY` / `GROQ_API_KEY`).
-- **Remote GitHub Actions Run:** Pending repository push; local equivalent `scripts/ci_check.ps1` passed completely.
+- **Remote GitHub Actions Run:** Not executed yet (awaits repository push); local equivalent `scripts/ci_check.ps1` passed on CPython `3.12.0`.
+- **Gateway `Dockerfile` Image Build:** Not executed during this validation pass (`compose.yaml --profile app config` and isolated `postgres`/`redis` containers were verified).

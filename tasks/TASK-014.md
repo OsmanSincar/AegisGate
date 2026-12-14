@@ -1,5 +1,5 @@
 # TASK-014 — Release documentation
-Status: REVIEW | Preferred agent: Antigravity | Dependencies: 013
+Status: DONE | Preferred agent: Antigravity | Dependencies: 013
 ## Scope
 English README, setup, architecture, actual performance and known limits.
 ## Allowed writes
@@ -21,6 +21,6 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 71 files already formatted.
 - `uv lock --check --offline` — exit 0, 78 packages resolved.
 - Explicit open items documented — Live Gemini/Groq opt-in smoke tests not executed, remote GitHub Actions CI run pending push, Python 3.11 verified on the 127-test non-Docker unit subset (full 191-test Compose/ONNX suite verified on CPython `3.12.0`).
-- Commit — recorded on `task/014-release` HEAD (see branch log).
+- Commit — `38c6451`, merged into `main` via `b72a992` with owner approval. Final post-merge verification on `main`: `scripts/ci_check.ps1 -PythonVersion 3.12 -UvPath <uv.exe> -Offline` with `AEGISGATE_TEST_MODEL_DIR` -> exit 0 (`191 passed in 81.90s`, `skipped=0`), `ruff check/format app tests infra scripts` (exit 0, 0 violations, 71 files), `uv lock --check --offline` (exit 0, 78 packages), full Git history secret scan clean, and `README.md` vs `docs/results/raw/*.json` consistency verified.
 - Blockers — none.
-- Next action — Owner reviews TASK-014 and decides merge / release.
+- Next action — Closed (`DONE`); all 14/14 V1 tasks complete. Owner decides remote push / release.

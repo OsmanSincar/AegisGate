@@ -16,6 +16,6 @@ Owner updates this board only after assignment/merge.
 | 011 | CI | Antigravity | 002,003 | DONE |
 | 012 | Benchmark harness | Codex | 003,005,007 | DONE |
 | 013 | V1 validation and measurements | Codex | 010,011,012 | DONE |
-| 014 | Release documentation | Antigravity | 013 | READY |
+| 014 | Release documentation | Antigravity | 013 | DONE |
 
 Suggested waves: 001; 002+003; 004+005 (006 when free); 007+009/011; 008+012; 010; 013; 014. Assign only dependency-ready tasks, not necessarily preferred agent. V2 deferred. If schedule slips, release a clearly labeled partial MVP rather than claim incomplete V1.

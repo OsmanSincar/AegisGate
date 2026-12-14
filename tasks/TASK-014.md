@@ -1,5 +1,5 @@
 # TASK-014 — Release documentation
-Status: BLOCKED | Preferred agent: Antigravity | Dependencies: 013
+Status: READY | Preferred agent: Antigravity | Dependencies: 013
 ## Scope
 English README, setup, architecture, actual performance and known limits.
 ## Allowed writes

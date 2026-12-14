@@ -1,5 +1,5 @@
 # TASK-013 — V1 validation and measurements
-Status: REVIEW | Preferred agent: Codex | Dependencies: 010,011,012
+Status: DONE | Preferred agent: Codex | Dependencies: 010,011,012
 ## Scope
 Run complete test matrix and repeated benchmarks; opt-in live smoke only with owner approval and configured credentials.
 ## Allowed writes
@@ -17,7 +17,7 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 71 files already formatted.
 - `uv lock --check --offline` — exit 0, 78 packages resolved.
-- Open items — Live Gemini/Groq opt-in smoke tests were not executed (no live credentials or owner opt-in for paid calls). Remote GitHub Actions run awaits push.
-- Commit — recorded on `task/013-validation` HEAD (see branch log).
-- Blockers — none for V1 deterministic validation; live provider smoke requires explicit owner opt-in + API keys.
-- Next action — Owner review and merge `task/013-validation` into `main`, then update `docs/STATUS.md` and `docs/ROADMAP.md`.
+- Open items — Live Gemini/Groq opt-in smoke tests were not executed (no live credentials or owner opt-in for paid calls). Remote GitHub Actions run awaits push. `Dockerfile` image build (`docker compose --profile app build gateway`) was not executed (`compose.yaml --profile app config` and isolated `postgres`/`redis` containers were verified).
+- Commit — `805740b` and `e29fc7a`, merged into `main` via `3fe338b` with owner approval. Post-merge verification on `main`: `scripts/ci_check.ps1 -PythonVersion 3.12 -UvPath <uv.exe> -Offline` with `AEGISGATE_TEST_MODEL_DIR` -> exit 0 (`191 passed in 90.00s`, `skipped=0`), `ruff check/format app tests infra scripts` (exit 0, 0 violations, 71 files), `uv lock --check --offline` (exit 0, 78 packages).
+- Blockers — none for TASK-013 closure; live provider smoke requires explicit owner opt-in + API keys.
+- Next action — Closed (`DONE`); TASK-014 is now `READY`.

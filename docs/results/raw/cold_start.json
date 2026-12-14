@@ -1,0 +1,24 @@
+{
+  "cold_cache_off_ms": 50.621,
+  "cold_cache_off_status": 200,
+  "cold_l1_miss_ms": 46.365,
+  "warm_l1_hit_ms": 8.023,
+  "warm_l1_hit_header": "HIT-L1",
+  "cold_l2_seeds": [
+    {
+      "intent": "faq.support_hours",
+      "ms": 56.772,
+      "x_cache": "MISS"
+    },
+    {
+      "intent": "faq.password_reset",
+      "ms": 45.959,
+      "x_cache": "MISS"
+    },
+    {
+      "intent": "faq.refund_window",
+      "ms": 63.213,
+      "x_cache": "MISS"
+    }
+  ]
+}

@@ -19,6 +19,7 @@ _PRIMARY_RETRY_KINDS = {
     ProviderErrorKind.NETWORK,
     ProviderErrorKind.TIMEOUT,
 }
+_DEADLINE_JITTER_S = 0.005
 
 
 class RoutingErrorKind(StrEnum):
@@ -92,6 +93,9 @@ class Router:
                     break
 
                 outcome: ProviderResponse | ProviderError | None = None
+                router_timed_out = False
+                deadline_capped = False
+                remaining = 0.0
                 try:
                     start = self._clock()
                     remaining = deadline - start
@@ -99,9 +103,12 @@ class Router:
                         raise RoutingError(
                             RoutingErrorKind.DEADLINE_EXCEEDED, attempts=attempts
                         )
+                    deadline_capped = remaining <= self._attempt_timeout_s
                     timeout_s = min(self._attempt_timeout_s, remaining)
                     attempts += 1
-                    outcome = await self._attempt(provider, request, timeout_s, start)
+                    outcome, router_timed_out = await self._attempt(
+                        provider, request, timeout_s, start
+                    )
                 finally:
                     await breaker.complete(
                         permit,
@@ -109,7 +116,20 @@ class Router:
                         error=outcome if isinstance(outcome, ProviderError) else None,
                     )
 
-                if self._clock() >= deadline:
+                deadline_remaining = deadline - self._clock()
+                deadline_jitter = min(_DEADLINE_JITTER_S, remaining * 0.1)
+                deadline_exhausted = deadline_remaining <= 0 or (
+                    deadline_capped
+                    and (
+                        router_timed_out
+                        or (
+                            isinstance(outcome, ProviderError)
+                            and outcome.kind is ProviderErrorKind.TIMEOUT
+                            and deadline_remaining <= deadline_jitter
+                        )
+                    )
+                )
+                if deadline_exhausted:
                     raise RoutingError(
                         RoutingErrorKind.DEADLINE_EXCEEDED, attempts=attempts
                     )
@@ -131,17 +151,17 @@ class Router:
         request: ProviderRequest,
         timeout_s: float,
         start: float,
-    ) -> ProviderResponse | ProviderError:
+    ) -> tuple[ProviderResponse | ProviderError, bool]:
         try:
             async with asyncio.timeout(timeout_s):
                 outcome: ProviderResponse | ProviderError = await provider.generate(
                     request, timeout_s=timeout_s
                 )
         except TimeoutError:
-            return ProviderError(ProviderErrorKind.TIMEOUT, retryable=True)
+            return ProviderError(ProviderErrorKind.TIMEOUT, retryable=True), True
         except ProviderError as error:
             outcome = error
 
         if self._clock() - start >= timeout_s:
-            return ProviderError(ProviderErrorKind.TIMEOUT, retryable=True)
-        return outcome
+            return ProviderError(ProviderErrorKind.TIMEOUT, retryable=True), False
+        return outcome, False

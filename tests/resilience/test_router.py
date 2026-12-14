@@ -390,3 +390,111 @@ def test_failing_fallback_is_never_retried() -> None:
     assert raised.value.attempts == 3
     assert primary.budgets == [4, 4]
     assert fallback.budgets == [4]
+
+
+def test_deadline_capped_timeout_with_early_clock_wake_stops_with_504() -> None:
+    clock = Clock()
+
+    async def early_sleep(seconds: float) -> None:
+        clock.now += max(0.0, seconds - 0.0005)
+
+    primary = RecordingMock(
+        MockStep(delay_s=1.0),
+        MockStep(text="should not retry"),
+        name="primary",
+        sleep=early_sleep,
+    )
+    fallback = RecordingMock(
+        MockStep(text="should not fallback"),
+        name="fallback",
+        sleep=early_sleep,
+    )
+    router = Router(
+        primary,
+        fallback,
+        total_timeout_s=0.05,
+        attempt_timeout_s=4.0,
+        failure_threshold=2,
+        clock=clock,
+    )
+
+    with pytest.raises(RoutingError) as raised:
+        asyncio.run(router.generate_with_attempts(REQUEST))
+
+    assert raised.value.kind is RoutingErrorKind.DEADLINE_EXCEEDED
+    assert raised.value.status_code == 504
+    assert raised.value.attempts == 1
+    assert primary.budgets == [0.05]
+    assert fallback.budgets == []
+    assert router.primary_breaker.state is BreakerState.CLOSED
+
+
+def test_router_timeout_on_deadline_capped_attempt_stops_without_retry_or_fallback() -> (
+    None
+):
+    class BlockingProvider:
+        name = "primary"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def generate(
+            self, request: ProviderRequest, *, timeout_s: float
+        ) -> ProviderResponse:
+            self.calls += 1
+            await asyncio.Event().wait()
+            raise AssertionError("blocking provider was released")
+
+    clock = Clock()
+    primary = BlockingProvider()
+    fallback = RecordingMock(MockStep(text="should not fallback"), name="fallback")
+    router = Router(
+        primary,
+        fallback,
+        total_timeout_s=0.02,
+        attempt_timeout_s=4.0,
+        failure_threshold=2,
+        clock=clock,
+    )
+
+    with pytest.raises(RoutingError) as raised:
+        asyncio.run(router.generate_with_attempts(REQUEST))
+
+    assert raised.value.kind is RoutingErrorKind.DEADLINE_EXCEEDED
+    assert raised.value.status_code == 504
+    assert raised.value.attempts == 1
+    assert primary.calls == 1
+    assert fallback.budgets == []
+    assert router.primary_breaker.state is BreakerState.CLOSED
+
+
+def test_early_provider_timeout_within_deadline_capped_attempt_still_retries_and_falls_back() -> (
+    None
+):
+    clock = Clock()
+    primary = RecordingMock(
+        MockStep(MockOutcome.TIMEOUT, delay_s=0.1),
+        MockStep(MockOutcome.TIMEOUT, delay_s=0.1),
+        name="primary",
+        sleep=clock.sleep,
+    )
+    fallback = RecordingMock(
+        MockStep(text="fallback ok", delay_s=0.1),
+        name="fallback",
+        sleep=clock.sleep,
+    )
+    router = Router(
+        primary,
+        fallback,
+        total_timeout_s=1.0,
+        attempt_timeout_s=4.0,
+        clock=clock,
+    )
+
+    result = asyncio.run(router.generate_with_attempts(REQUEST))
+
+    assert result.response.provider == "fallback"
+    assert result.attempts == 3
+    assert primary.budgets == pytest.approx([1.0, 0.9])
+    assert fallback.budgets == pytest.approx([0.8])
+    assert clock.now == pytest.approx(0.3)

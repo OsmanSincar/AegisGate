@@ -1,5 +1,5 @@
 # TASK-008 — Local embeddings and L2 cache
-Status: READY | Preferred agent: Codex | Dependencies: 002,007
+Status: REVIEW | Preferred agent: Codex | Dependencies: 002,007
 ## Scope
 Pinned local model, bounded off-loop inference, filtered cosine search, policy validation, expiry.
 ## Allowed writes
@@ -7,11 +7,33 @@ app/cache/embedding.py, app/cache/semantic.py, tests/cache/test_semantic.py, tes
 ## Acceptance
 Approved paraphrase hits; negative/number/intent changes miss; dimension, isolation, TTL tested.
 Run relevant pytest tests and lint using bootstrap commands; report exact command, exit code and counts. Do not mark DONE until acceptance passes; use REVIEW when ready to merge. Owner marks DONE after merge.
+## Local model setup
+
+Download the official CPU-compatible `onnx/model.onnx` and `tokenizer.json` from [intfloat/multilingual-e5-small at ccc66d3](https://huggingface.co/intfloat/multilingual-e5-small/tree/ccc66d3bcd826f577e26b9a4072cc5fe3a7ad6a3). Place them under ignored `models/multilingual-e5-small/` as `model.onnx` and `tokenizer.json`. The loader checks both SHA-256 digests before opening the session. Set `AEGISGATE_TEST_MODEL_DIR` to an existing artifact directory to reuse assets across worktrees. Tests perform no model downloads.
+
+```powershell
+$modelDir = 'models/multilingual-e5-small'
+$revision = 'ccc66d3bcd826f577e26b9a4072cc5fe3a7ad6a3'
+$base = "https://huggingface.co/intfloat/multilingual-e5-small/resolve/$revision"
+New-Item -ItemType Directory -Force -Path $modelDir | Out-Null
+curl.exe --fail --location --output "$modelDir/model.onnx" "$base/onnx/model.onnx"
+curl.exe --fail --location --output "$modelDir/tokenizer.json" "$base/tokenizer.json"
+```
+
 ## Handoff
-Agent: unassigned
-Branch: —
-Progress: none
-Tests: not run
-Commit: —
-Blockers: none recorded
-Next action: verify dependencies and implement scope.
+
+- Agent — Codex
+- Branch — `task/008-semantic-cache`, based on `main` at `28cdba3`.
+- Progress — One reusable ONNX CPU session per service instance. Inference runs off the event loop with bounded concurrency, masked mean pooling and 384-dimensional L2-normalized vectors. Timed-out or cancelled requests retain their worker slot until the inference exits. See the [model card](https://huggingface.co/intfloat/multilingual-e5-small).
+- Cache policy — Exact L1 runs first. A semantic request needs an approved single-turn FAQ fingerprint. pgvector filters tenant, user, context, intent, model revision and expiry before ranking. The default cosine threshold is 0.92. Two different matching answers produce a miss. L2 promotion preserves the original expiry and drops upstream usage. Optional cache failures preserve generation.
+- Verification — CPU output length 384, norm 1.0. Actual approved opening-hours paraphrases scored 0.99247 and hit in pgvector. The distinct closing-hours intent scored 0.94845 and missed. Unapproved negation and number changes bypassed. L1 hits invoked neither embedding nor generation.
+- Changed files — `app/cache/embedding.py`, `app/cache/semantic.py`, `tests/cache/test_embedding.py`, `tests/cache/test_semantic.py`, and this card. Owner approved `pyproject.toml`, `uv.lock`, and the single `HIT-L2` addition in `app/cache/types.py`.
+- `uv sync --locked --python 3.12` — exit 0, 43 packages installed. All 31 existing locked package versions were preserved.
+- `uv run --locked --offline python -m pytest -q -r s tests/cache/test_embedding.py tests/cache/test_semantic.py` — exit 0, 9 passed with real CPU ONNX and isolated PostgreSQL/pgvector.
+- `uv run --locked --offline python -m pytest -q -r s` — exit 0, 127 passed, 0 skipped, including the final separate negation and number assertions.
+- `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
+- `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 46 files.
+- `uv lock --check --offline` — exit 0, 47 packages resolved.
+- Commit — TASK-008 semantic cache commit on `task/008-semantic-cache`, containing this handoff.
+- Blockers — None. Model assets are ignored by Git. No real LLM calls were made.
+- Next action — Owner reviews TASK-008.

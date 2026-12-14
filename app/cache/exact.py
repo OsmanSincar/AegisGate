@@ -12,6 +12,7 @@ from app.cache.policy import (
     _generation_params,
     _hash_json,
     canonical_request_hash,
+    is_cacheable_response,
 )
 from app.cache.types import (
     CacheContext,
@@ -97,12 +98,14 @@ class ExactCache:
         except (ValidationError, TypeError):
             raise CacheUnavailable() from None
 
-        if entry.expires_at <= self._clock():
+        if entry.expires_at <= self._clock() or not is_cacheable_response(entry.answer):
             return None
         return replace(entry, answer=replace(entry.answer, usage=None))
 
     async def put(self, key: str, entry: CacheEntry, ttl_s: int) -> None:
         self._validate_ttl(ttl_s)
+        if not is_cacheable_response(entry.answer):
+            return
         remaining_ms = floor((entry.expires_at - self._clock()).total_seconds() * 1000)
         ttl_ms = min(ttl_s * 1000, remaining_ms)
         if ttl_ms <= 0:

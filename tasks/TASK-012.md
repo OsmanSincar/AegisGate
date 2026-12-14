@@ -1,5 +1,5 @@
 # TASK-012 — Benchmark harness
-Status: REVIEW | Preferred agent: Codex | Dependencies: 003,005,007
+Status: DONE | Preferred agent: Codex | Dependencies: 003,005,007
 ## Scope
 Locust scenarios and deterministic local mock workload; fail closed for live endpoints.
 ## Allowed writes
@@ -16,7 +16,7 @@ Run relevant pytest tests and lint using bootstrap commands; report exact comman
 - `uv run --locked --offline ruff check app tests scripts/benchmark` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests` — exit 0, 49 files already formatted (`scripts/benchmark` also 0 changes).
 - `scripts/ci_check.ps1 -PythonVersion 3.12 -UvPath <uv.exe> -Offline` — exit 0, `149 passed in 42.32s` (`total=149 skipped=0 failures=0 errors=0`, including 25 new benchmark unit & headless Locust smoke tests).
-- Scope note — Because TASK-008 (ONNX embeddings/L2) and TASK-010 (gateway HTTP integration) are not yet merged, smoke tests target `LocalMockGatewayServer` (`target_type="local_mock_harness"`, `simulated=True`); real end-to-end gateway benchmark measurements remain scoped to TASK-013.
-- Commit — recorded on `task/012-benchmark` HEAD (see branch log).
-- Blockers — none for TASK-012 harness acceptance; full end-to-end gateway measurement waits for TASK-008 + TASK-010 (TASK-013).
-- Next action — Owner review and merge `task/012-benchmark` into `main`, then update `docs/STATUS.md` and `docs/ROADMAP.md`.
+- Scope note — Smoke tests verify the harness against `LocalMockGatewayServer` (`target_type="local_mock_harness"`, `simulated=True`). Real end-to-end gateway benchmark measurements against the integrated TASK-010 gateway remain scoped to TASK-013.
+- Commit — `3c6e87d`, merged into `main` via `24cc7e3` with owner approval (preserving all 47 TASK-008 ONNX/gateway locked packages and adding 31 Locust dev packages without unrelated upgrades). Post-merge verification on `main`: `gevent_isolated=True`, Python 3.11 & 3.12 wheels verified across all key packages, `ruff check/format app tests infra scripts` (exit 0, 0 violations, 64 files), `uv lock --check --offline` (exit 0, 78 packages), and `scripts/ci_check.ps1 -PythonVersion 3.12 -UvPath <uv.exe> -Offline` with `AEGISGATE_TEST_MODEL_DIR` -> exit 0 (`161 passed in 43.06s`, `skipped=0`, real CPU ONNX + PostgreSQL/pgvector + Redis + Locust smoke together).
+- Blockers — none for TASK-012; real end-to-end gateway measurements wait for TASK-010 integration and are scoped to TASK-013.
+- Next action — Closed (`DONE`); TASK-013 remains `BLOCKED` until TASK-010 completes.

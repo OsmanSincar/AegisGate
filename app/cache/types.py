@@ -14,6 +14,7 @@ class CacheMode(StrEnum):
 
 class CacheOutcome(StrEnum):
     HIT_L1 = "HIT-L1"
+    HIT_L2 = "HIT-L2"
     MISS = "MISS"
     BYPASS = "BYPASS"
 

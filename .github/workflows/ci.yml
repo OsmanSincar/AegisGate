@@ -87,6 +87,25 @@ jobs:
           docker info --format "Docker Engine {{.ServerVersion}}"
           docker compose version
 
+      - name: Provision pinned CPU ONNX model for integration tests
+        run: |
+          revision=ccc66d3bcd826f577e26b9a4072cc5fe3a7ad6a3
+          model_dir="$RUNNER_TEMP/aegisgate-multilingual-e5-small"
+          base="https://huggingface.co/intfloat/multilingual-e5-small/resolve/$revision"
+          mkdir -p "$model_dir"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 240 \
+            --silent --show-error --output "$model_dir/model.onnx" "$base/onnx/model.onnx?download=true"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 240 \
+            --silent --show-error --output "$model_dir/tokenizer.json" "$base/tokenizer.json?download=true"
+          (
+            cd "$model_dir"
+            sha256sum --check <<'SHA256'
+          ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665  model.onnx
+          0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39  tokenizer.json
+          SHA256
+          )
+          printf 'AEGISGATE_TEST_MODEL_DIR=%s\n' "$model_dir" >> "$GITHUB_ENV"
+
       - name: Run full pytest suite (unit + PostgreSQL/pgvector + Redis Compose)
         run: |
           uv run --locked --offline python -m pytest -ra --junitxml=.pytest-report.xml

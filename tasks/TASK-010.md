@@ -1,5 +1,5 @@
 # TASK-010 — Gateway integration
-Status: BLOCKED | Preferred agent: Codex | Dependencies: 004,005,006,007,008,009
+Status: READY | Preferred agent: Codex | Dependencies: 004,005,006,007,008,009
 ## Scope
 Compose full flow, wire readiness, routes and cache promotion; no contract drift.
 ## Allowed writes

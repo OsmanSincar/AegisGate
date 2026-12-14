@@ -1,5 +1,5 @@
 # TASK-008 — Local embeddings and L2 cache
-Status: REVIEW | Preferred agent: Codex | Dependencies: 002,007
+Status: DONE | Preferred agent: Codex | Dependencies: 002,007
 ## Scope
 Pinned local model, bounded off-loop inference, filtered cosine search, policy validation, expiry.
 ## Allowed writes
@@ -34,9 +34,9 @@ curl.exe --fail --location --output "$modelDir/tokenizer.json" "$base/tokenizer.
 - `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 46 files.
 - `uv lock --check --offline` — exit 0, 47 packages resolved.
-- Commit — TASK-008 semantic cache commit on `task/008-semantic-cache`, containing this handoff.
+- Commit — `a516c58` and startup fix `a2f749a` integrated into `main` via merge `ec53cab`.
 - Blockers — None. Model assets are ignored by Git. No real LLM calls were made.
-- Next action — Owner reviews TASK-008 and the model initialization follow-up.
+- Next action — TASK-010 is ready for assignment.
 
 ## Model initialization follow-up
 
@@ -45,3 +45,10 @@ curl.exe --fail --location --output "$modelDir/tokenizer.json" "$base/tokenizer.
 - Focused verification — `uv run --locked --offline python -m pytest -q -r s tests/cache/test_semantic.py -k 'start or embedding_error'` exited 0 with 4 passed and 4 deselected. The new cases cover missing and invalid model startup, sanitized logging, L1 HIT and MISS with MockProvider, and a real ONNX/pgvector hit through the successful startup path.
 - Full verification — `uv run --locked --offline python -m pytest -q -r s` exited 0 with 130 passed and 0 skipped. `uv run --locked --offline ruff check app tests infra scripts` exited 0 with 0 violations. `uv run --locked --offline ruff format --check app tests infra scripts` exited 0 with 46 files formatted. `uv lock --check --offline` exited 0 with 47 packages resolved.
 - Follow-up files — `app/cache/semantic.py`, `tests/cache/test_semantic.py` and this card. The gateway assembly remains in TASK-010.
+
+## Main integration verification
+
+- `scripts/ci_check.ps1 -UvPath <uv> -Offline` with `AEGISGATE_TEST_MODEL_DIR` set to the pinned local assets passed 136 tests with 0 skipped, failures or errors. The suite used real CPU ONNX, PostgreSQL/pgvector and Redis.
+- Lock check passed, 47 packages resolved, and all 31 previously locked package versions were preserved. The lock has Linux wheels for the added CPU dependencies on Python 3.11 and 3.12.
+- `uv run --locked --offline ruff check app tests infra scripts` and `uv run --locked --offline ruff format --check app tests infra scripts` passed. The format check covered 53 files.
+- The approved CI model step prepares the pinned files in the runner temporary directory and verifies both SHA-256 hashes. Workflow parsing, shell syntax, checksums, and environment output were checked locally with the downloaded files. The remote workflow has yet to run.

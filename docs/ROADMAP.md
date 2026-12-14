@@ -10,9 +10,9 @@ Owner updates this board only after assignment/merge.
 | 005 | Resilience engine | Codex | 003 | DONE |
 | 006 | Real provider adapters | Antigravity | 003 | DONE |
 | 007 | Exact cache and policy | Codex | 002 | DONE |
-| 008 | Local embeddings and L2 cache | Codex | 002,007 | READY |
+| 008 | Local embeddings and L2 cache | Codex | 002,007 | DONE |
 | 009 | Metrics | Codex | 002,004 | DONE |
-| 010 | Gateway integration | Codex | 004,005,006,007,008,009 | BLOCKED |
+| 010 | Gateway integration | Codex | 004,005,006,007,008,009 | READY |
 | 011 | CI | Antigravity | 002,003 | DONE |
 | 012 | Benchmark harness | Codex | 003,005,007 | READY |
 | 013 | V1 validation and measurements | Codex | 010,011,012 | BLOCKED |

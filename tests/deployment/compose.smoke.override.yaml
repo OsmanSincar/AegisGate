@@ -1,0 +1,27 @@
+services:
+  mock-upstream:
+    image: python:3.12-slim
+    profiles:
+      - app
+    environment:
+      MOCK_GEMINI_KEY: ${GEMINI_API_KEY:-}
+      MOCK_GROQ_KEY: ${GROQ_API_KEY:-}
+    volumes:
+      - ${AEGISGATE_SMOKE_UPSTREAM_SCRIPT}:/mock/mock_upstream.py:ro
+    command: ["python", "/mock/mock_upstream.py"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/health', timeout=2)",
+        ]
+      interval: 1s
+      timeout: 2s
+      retries: 15
+
+  gateway:
+    depends_on:
+      mock-upstream:
+        condition: service_healthy

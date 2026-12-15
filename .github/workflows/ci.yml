@@ -47,10 +47,10 @@ jobs:
         run: uv sync --locked --default-index https://pypi.org/simple --python 3.12
 
       - name: Run Ruff lint
-        run: uv run --locked --offline ruff check app tests
+        run: uv run --locked --offline ruff check app tests infra scripts
 
       - name: Run Ruff format check
-        run: uv run --locked --offline ruff format --check app tests
+        run: uv run --locked --offline ruff format --check app tests infra scripts
 
       - name: Validate Docker Compose configuration
         run: docker compose -f compose.yaml --profile app config -q

@@ -103,7 +103,7 @@ def test_gemini_translates_roles_and_normalizes_visible_text_and_usage() -> None
         "test-model-version",
         "gemini",
         "length",
-        ProviderUsage(11, 4, 18),
+        ProviderUsage(11, 4, 18, billable_output_tokens=7),
     )
 
 
@@ -393,3 +393,223 @@ def test_router_can_retry_gemini_and_fall_back_to_groq() -> None:
         assert hosts == ["generativelanguage.googleapis.com"] * 2 + ["api.groq.com"]
 
     asyncio.run(run())
+
+
+def test_gemini_thinking_tokens_present_absent_and_malformed_cost() -> None:
+    from decimal import Decimal
+
+    from app.observability.models import CacheOutcome, TokenUsageMetric
+    from app.observability.pricing import ModelPrice, PricingCatalog
+
+    catalog = PricingCatalog(
+        version="fixture-v1",
+        source="https://pricing.example.invalid/gemini",
+        effective_date="2026-12-15",
+        prices=[
+            ModelPrice(
+                provider="gemini",
+                model="test-model",
+                input_per_million_usd=Decimal("1.00"),
+                output_per_million_usd=Decimal("2.00"),
+                source="https://pricing.example.invalid/gemini",
+                effective_date="2026-12-15",
+            )
+        ],
+    )
+
+    def _gemini_resp(usage_metadata: dict[str, object]) -> ProviderResponse:
+        body = {
+            "candidates": [
+                {"finishReason": "STOP", "content": {"parts": [{"text": "OK"}]}}
+            ],
+            "modelVersion": "test-model",
+            "usageMetadata": usage_metadata,
+        }
+        return generate(GeminiProvider, lambda _req: httpx.Response(200, json=body))
+
+    # 1. Thinking tokens present: 10 prompt, 5 candidate, 20 thinking, 35 total -> $0.00006000
+    present = _gemini_resp(
+        {
+            "promptTokenCount": 10,
+            "candidatesTokenCount": 5,
+            "thoughtsTokenCount": 20,
+            "totalTokenCount": 35,
+        }
+    )
+    assert present.usage == ProviderUsage(10, 5, 35, billable_output_tokens=25)
+    present_cost = catalog.estimate(
+        provider=present.provider,
+        actual_model=present.actual_model,
+        usage=TokenUsageMetric.from_provider_usage(present.usage),
+        cache_outcome=CacheOutcome.MISS,
+    )
+    assert present_cost.estimated_cost == Decimal("0.00006000")
+
+    # 2. Thinking tokens absent: 10 prompt, 5 candidate, 15 total -> $0.00002000
+    absent = _gemini_resp(
+        {
+            "promptTokenCount": 10,
+            "candidatesTokenCount": 5,
+            "totalTokenCount": 15,
+        }
+    )
+    assert absent.usage == ProviderUsage(10, 5, 15)
+    absent_cost = catalog.estimate(
+        provider=absent.provider,
+        actual_model=absent.actual_model,
+        usage=TokenUsageMetric.from_provider_usage(absent.usage),
+        cache_outcome=CacheOutcome.MISS,
+    )
+    assert absent_cost.estimated_cost == Decimal("0.00002000")
+
+    # 3. Thinking tokens malformed: public usage kept, billable_output_known=False, cost=None
+    for bad_thoughts in ("20", -1, True, 1.5, None):
+        malformed = _gemini_resp(
+            {
+                "promptTokenCount": 10,
+                "candidatesTokenCount": 5,
+                "thoughtsTokenCount": bad_thoughts,
+                "totalTokenCount": 35,
+            }
+        )
+        assert malformed.usage == ProviderUsage(
+            10, 5, 35, billable_output_tokens=None, billable_output_known=False
+        )
+        malformed_cost = catalog.estimate(
+            provider=malformed.provider,
+            actual_model=malformed.actual_model,
+            usage=TokenUsageMetric.from_provider_usage(malformed.usage),
+            cache_outcome=CacheOutcome.MISS,
+        )
+        assert malformed_cost.estimated_cost is None
+        assert malformed_cost.pricing_version is None
+
+
+def test_groq_parity_does_not_double_count_reasoning_tokens() -> None:
+    from decimal import Decimal
+
+    from app.observability.models import CacheOutcome, TokenUsageMetric
+    from app.observability.pricing import ModelPrice, PricingCatalog
+
+    catalog = PricingCatalog(
+        version="fixture-v1",
+        source="https://pricing.example.invalid/groq",
+        effective_date="2026-12-15",
+        prices=[
+            ModelPrice(
+                provider="groq",
+                model="test-model",
+                input_per_million_usd=Decimal("1.00"),
+                output_per_million_usd=Decimal("2.00"),
+                source="https://pricing.example.invalid/groq",
+                effective_date="2026-12-15",
+            )
+        ],
+    )
+    body = {
+        "model": "test-model",
+        "choices": [{"finish_reason": "stop", "message": {"content": "OK"}}],
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 25,
+            "total_tokens": 35,
+            "completion_tokens_details": {"reasoning_tokens": 20},
+        },
+    }
+    resp = generate(GroqProvider, lambda _req: httpx.Response(200, json=body))
+    assert resp.usage == ProviderUsage(10, 25, 35)
+    cost = catalog.estimate(
+        provider=resp.provider,
+        actual_model=resp.actual_model,
+        usage=TokenUsageMetric.from_provider_usage(resp.usage),
+        cache_outcome=CacheOutcome.MISS,
+    )
+    assert cost.estimated_cost == Decimal("0.00006000")
+
+
+def test_multiple_leading_system_messages_preserve_order_across_fallback() -> None:
+    req = ProviderRequest(
+        model="chat",
+        messages=(
+            ProviderMessage("system", "Rule 1"),
+            ProviderMessage("system", "Rule 2"),
+            ProviderMessage("user", "Hello"),
+            ProviderMessage("assistant", "Hi"),
+            ProviderMessage("user", "Follow-up"),
+        ),
+        temperature=0.0,
+        max_tokens=32,
+        request_id="req-multi-sys",
+    )
+    seen_payloads: dict[str, dict[str, object]] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads[request.url.host] = json.loads(request.content)
+        if request.url.host == "generativelanguage.googleapis.com":
+            return httpx.Response(500)
+        return httpx.Response(
+            200,
+            json={
+                "model": "groq-model",
+                "choices": [{"finish_reason": "stop", "message": {"content": "OK"}}],
+            },
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            models = {"chat": "model"}
+            primary = GeminiProvider(client, api_key=MOCK_CREDENTIAL, models=models)
+            fallback = GroqProvider(client, api_key=MOCK_CREDENTIAL, models=models)
+            result = await Router(primary, fallback).generate_with_attempts(req)
+            assert result.response.provider == "groq"
+
+    asyncio.run(run())
+
+    assert seen_payloads["generativelanguage.googleapis.com"]["systemInstruction"] == {
+        "parts": [{"text": "Rule 1"}, {"text": "Rule 2"}]
+    }
+    assert seen_payloads["api.groq.com"]["messages"] == [
+        {"role": "system", "content": "Rule 1"},
+        {"role": "system", "content": "Rule 2"},
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi"},
+        {"role": "user", "content": "Follow-up"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad_messages",
+    [
+        (ProviderMessage("user", "Hi"), ProviderMessage("system", "Late")),
+        (
+            ProviderMessage("system", "First"),
+            ProviderMessage("user", "Hi"),
+            ProviderMessage("system", "Interleaved"),
+            ProviderMessage("user", "Again"),
+        ),
+        (ProviderMessage("system", "System only"),),
+    ],
+)
+def test_interleaved_and_system_only_messages_rejected_before_outbound_dispatch(
+    adapter: Adapter, bad_messages: tuple[ProviderMessage, ...]
+) -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={})
+
+    bad_req = ProviderRequest(
+        model="chat",
+        messages=bad_messages,
+        temperature=0.0,
+        max_tokens=16,
+        request_id="req-bad-msg",
+    )
+    with pytest.raises(ProviderError) as raised:
+        generate(adapter, handler, request=bad_req)
+
+    assert raised.value.kind is ProviderErrorKind.INVALID_REQUEST
+    assert raised.value.retryable is False
+    assert calls == 0

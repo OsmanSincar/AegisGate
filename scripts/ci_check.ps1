@@ -60,11 +60,11 @@ try {
     }
 
     Invoke-Step "Run Ruff lint" {
-        & $UvExe run --locked --offline ruff check app tests
+        & $UvExe run --locked --offline ruff check app tests infra scripts
     }
 
     Invoke-Step "Run Ruff format check" {
-        & $UvExe run --locked --offline ruff format --check app tests
+        & $UvExe run --locked --offline ruff format --check app tests infra scripts
     }
 
     Invoke-Step "Verify Docker Engine and Compose configuration" {

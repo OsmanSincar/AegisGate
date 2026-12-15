@@ -44,6 +44,16 @@ class TokenUsageMetric(BaseModel):
     prompt_tokens: int = Field(ge=0)
     completion_tokens: int = Field(ge=0)
     total_tokens: int = Field(ge=0)
+    billable_output_tokens: int | None = Field(default=None, ge=0)
+    billable_output_known: bool = True
+
+    @model_validator(mode="after")
+    def _validate_billable_output(self) -> "TokenUsageMetric":
+        if not self.billable_output_known and self.billable_output_tokens is not None:
+            raise ValueError(
+                "billable_output_tokens must be None when billable_output_known is False"
+            )
+        return self
 
     @classmethod
     def from_provider_usage(
@@ -55,6 +65,8 @@ class TokenUsageMetric(BaseModel):
             prompt_tokens=usage.prompt_tokens,
             completion_tokens=usage.completion_tokens,
             total_tokens=usage.total_tokens,
+            billable_output_tokens=usage.billable_output_tokens,
+            billable_output_known=usage.billable_output_known,
         )
 
 

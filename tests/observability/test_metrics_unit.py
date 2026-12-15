@@ -255,3 +255,83 @@ def test_closed_pool_drops_metric_safely_without_leaking_secrets(
 
     with pytest.raises(MetricsStoreUnavailable, match="^Metrics store unavailable$"):
         run_async(service.query_tenant_summary(tenant))
+
+
+def test_metrics_billable_thinking_tokens_malformed_unknown_and_cache_hit() -> None:
+    pool = PostgresPool(StorageConfig())
+    fixed_time = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
+    catalog = PricingCatalog(
+        version="2026-12-15-v1",
+        source="https://pricing.example.invalid/gemini",
+        effective_date="2026-12-15",
+        prices=[
+            ModelPrice(
+                provider="gemini",
+                model="gemini-2.5-flash",
+                input_per_million_usd=Decimal("1.00"),
+                output_per_million_usd=Decimal("2.00"),
+                source="https://pricing.example.invalid/gemini",
+                effective_date="2026-12-15",
+            )
+        ],
+    )
+    service = MetricsService(pool, pricing_catalog=catalog, clock=lambda: fixed_time)
+    tenant = _sample_tenant()
+
+    # Priced Gemini response with thinking tokens: 10*1 + (5+20)*2 per million = $0.00006000
+    priced = service.build_record(
+        request_id="req-thinking-1",
+        tenant=tenant,
+        cache_outcome=CacheOutcome.MISS,
+        latency_ms=42.0,
+        status=200,
+        response=ProviderResponse(
+            text="ok",
+            actual_model="gemini-2.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            usage=ProviderUsage(10, 5, 35, billable_output_tokens=25),
+        ),
+    )
+    assert priced.estimated_cost == Decimal("0.00006000")
+    assert priced.pricing_version == "2026-12-15-v1"
+    assert priced.usage is not None
+    assert priced.usage.prompt_tokens == 10
+    assert priced.usage.completion_tokens == 5
+    assert priced.usage.total_tokens == 35
+    assert priced.usage.billable_output_tokens == 25
+
+    # Malformed thinking tokens -> billable_output_known=False -> null cost
+    malformed = service.build_record(
+        request_id="req-thinking-bad",
+        tenant=tenant,
+        cache_outcome=CacheOutcome.MISS,
+        latency_ms=20.0,
+        status=200,
+        response=ProviderResponse(
+            text="ok",
+            actual_model="gemini-2.5-flash",
+            provider="gemini",
+            finish_reason="stop",
+            usage=ProviderUsage(
+                10, 5, 35, billable_output_tokens=None, billable_output_known=False
+            ),
+        ),
+    )
+    assert malformed.estimated_cost is None
+    assert malformed.pricing_version is None
+
+    # Cache hit remains unbilled even if usage with thinking tokens is supplied
+    hit = service.build_record(
+        request_id="req-thinking-hit",
+        tenant=tenant,
+        cache_outcome=CacheOutcome.HIT_L2,
+        latency_ms=2.0,
+        status=200,
+        provider="gemini",
+        actual_model="gemini-2.5-flash",
+        usage=ProviderUsage(10, 5, 35, billable_output_tokens=25),
+    )
+    assert hit.usage is None
+    assert hit.estimated_cost is None
+    assert hit.pricing_version is None

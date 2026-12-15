@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal, Protocol
@@ -26,6 +27,8 @@ class ProviderUsage:
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    billable_output_tokens: int | None = None
+    billable_output_known: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,3 +72,18 @@ class BaseProvider(Protocol):
     async def generate(
         self, request: ProviderRequest, *, timeout_s: float
     ) -> ProviderResponse: ...
+
+
+def validate_message_sequence(messages: Sequence[ProviderMessage]) -> None:
+    """Enforce a leading-only system block with at least one non-system message."""
+    if not messages:
+        raise ProviderError(ProviderErrorKind.INVALID_REQUEST, retryable=False)
+    seen_non_system = False
+    for message in messages:
+        if message.role == "system":
+            if seen_non_system:
+                raise ProviderError(ProviderErrorKind.INVALID_REQUEST, retryable=False)
+        else:
+            seen_non_system = True
+    if not seen_non_system:
+        raise ProviderError(ProviderErrorKind.INVALID_REQUEST, retryable=False)

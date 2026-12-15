@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from math import isfinite
+from os import environ
 from time import time
 from typing import Any
 
@@ -14,6 +15,7 @@ from app.providers.base import (
     ProviderRequest,
     ProviderResponse,
     ProviderUsage,
+    validate_message_sequence,
 )
 
 _CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -25,13 +27,22 @@ class GroqProvider:
     name = "groq"
 
     def __init__(
-        self, client: httpx.AsyncClient, *, api_key: str, models: Mapping[str, str]
+        self,
+        client: httpx.AsyncClient,
+        *,
+        api_key: str,
+        models: Mapping[str, str],
+        base_url: str | None = None,
     ) -> None:
         if not api_key.strip():
             raise ValueError("Groq API key is required")
         self._client = client
         self._api_key = api_key
         self._models = dict(models)
+        resolved_base = (
+            base_url or environ.get("AEGISGATE_GROQ_BASE_URL") or _CHAT_URL
+        ).strip()
+        self._chat_url = resolved_base.rstrip("/")
 
     async def generate(
         self, request: ProviderRequest, *, timeout_s: float
@@ -39,10 +50,11 @@ class GroqProvider:
         model = self._models.get(request.model)
         if not model:
             raise ProviderError(ProviderErrorKind.INVALID_REQUEST, retryable=False)
+        validate_message_sequence(request.messages)
 
         payload = await _post_json(
             self._client,
-            _CHAT_URL,
+            self._chat_url,
             headers={"Authorization": f"Bearer {self._api_key}"},
             body={
                 "model": model,

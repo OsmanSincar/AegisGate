@@ -21,6 +21,7 @@ from app.providers.base import (
     ProviderMessage,
     ProviderRequest,
     ProviderResponse,
+    validate_message_sequence,
 )
 from app.resilience.router import Router, RoutingError
 from app.security import (
@@ -167,6 +168,15 @@ async def _parse_chat(request: Request) -> ChatRequest:
         or any(not message.content.strip() for message in chat.messages)
     ):
         raise _invalid_request()
+    try:
+        validate_message_sequence(
+            tuple(
+                ProviderMessage(message.role, message.content)
+                for message in chat.messages
+            )
+        )
+    except ProviderError:
+        raise _invalid_request() from None
     return chat
 
 
@@ -392,9 +402,11 @@ async def chat_completions(request: Request) -> JSONResponse:
 async def readiness(request: Request) -> JSONResponse:
     services: GatewayServices = request.app.state.gateway
     health = await services.storage.readiness()
-    return JSONResponse(
-        status_code=health.http_status_code, content=health.model_dump(mode="json")
-    )
+    payload = health.model_dump(mode="json")
+    if services.auth is None or services.upstream is None:
+        payload["status"] = "not_ready"
+        return JSONResponse(status_code=503, content=payload)
+    return JSONResponse(status_code=health.http_status_code, content=payload)
 
 
 @router.get("/metrics")

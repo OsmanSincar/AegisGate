@@ -16,7 +16,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
 COPY infra ./infra
-RUN uv sync --frozen --no-dev && chown -R aegis:aegis /app
+RUN uv sync --frozen --no-dev && mkdir -p /app/models && chown -R aegis:aegis /app
 
 ENV PATH="/app/.venv/bin:${PATH}"
 

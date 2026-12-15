@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import uvicorn
+from fastapi.responses import JSONResponse
 
 from app.api.settings import GatewaySettings
 from app.cache.embedding import DEFAULT_MODEL_DIR
@@ -24,6 +25,13 @@ from app.providers import (
 from app.storage import StorageConfig, run_async, storage_lifespan
 from scripts.benchmark.instrumentation import CountingMockProvider, DispatchTracker
 from scripts.benchmark.local_mock_server import DeterministicAnswerMockProvider
+from scripts.benchmark.safety import (
+    ATTESTATION_PATH,
+    HarnessSession,
+    register_harness_session,
+    target_attestation,
+    unregister_harness_session,
+)
 from scripts.benchmark.workloads import (
     _EXACT_PROMPTS,
     _FAQ_PARAPHRASES,
@@ -46,12 +54,6 @@ def _fingerprint(prompt: str, *, model: str = "chat") -> str:
         request_id="fp",
     )
     return canonical_request_hash(req)
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 class IntegratedMockGatewayServer:
@@ -96,7 +98,7 @@ class IntegratedMockGatewayServer:
         )
 
         self._dispatch_tracker = DispatchTracker()
-        self._harness_token = secrets.token_hex(32)
+        self._session: HarnessSession | None = None
         self._providers = self._build_providers()
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
@@ -125,6 +127,10 @@ class IntegratedMockGatewayServer:
         return "integrated_mock_gateway"
 
     @property
+    def provider_mode(self) -> str:
+        return self._provider_mode.strip().lower()
+
+    @property
     def dispatch_tracker(self) -> DispatchTracker:
         return self._dispatch_tracker
 
@@ -134,11 +140,13 @@ class IntegratedMockGatewayServer:
 
     @property
     def harness_token(self) -> str:
-        return self._harness_token
+        return self._session.session_id if self._session is not None else ""
 
     @property
     def is_running(self) -> bool:
-        return self._server is not None and bool(self._url)
+        return (
+            self._server is not None and bool(self._url) and self._session is not None
+        )
 
     def _build_providers(
         self,
@@ -242,21 +250,54 @@ class IntegratedMockGatewayServer:
             storage_config=self._storage_config,
             providers=self._providers,
         )
-        port = _free_port()
+
+        @app.get(ATTESTATION_PATH, include_in_schema=False)
+        async def _attest(nonce: str = "") -> JSONResponse:
+            session = self._session
+            if session is None or len(nonce) < 16:
+                return JSONResponse(
+                    status_code=503, content={"error": "attestation_unavailable"}
+                )
+            return JSONResponse(
+                status_code=200, content=target_attestation(session, nonce)
+            )
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.bind(("127.0.0.1", 0))
+        except OSError:
+            listener.close()
+            raise
+        port = int(listener.getsockname()[1])
         server = uvicorn.Server(
             uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
         )
+
+        def serve() -> None:
+            with listener:
+                run_async(server.serve(sockets=[listener]))
+
         thread = threading.Thread(
-            target=lambda: run_async(server.serve()),
+            target=serve,
             name="aegis-bench-integrated-uvicorn",
             daemon=True,
         )
-        thread.start()
+        try:
+            thread.start()
+        except RuntimeError:
+            listener.close()
+            raise
         url = f"http://127.0.0.1:{port}"
         deadline = time.monotonic() + 25.0
         while time.monotonic() < deadline:
             try:
-                if httpx.get(f"{url}/health/ready", timeout=1.0).status_code == 200:
+                if (
+                    server.started
+                    and httpx.get(
+                        f"{url}/health/ready", timeout=1.0, trust_env=False
+                    ).status_code
+                    == 200
+                ):
                     break
             except Exception:
                 pass
@@ -269,9 +310,20 @@ class IntegratedMockGatewayServer:
         self._server = server
         self._thread = thread
         self._url = url
+        self._session = register_harness_session(
+            self,
+            url=self._url,
+            target_type=self.target_type,
+            provider_mode=self._provider_mode,
+            dispatch_tracker=self._dispatch_tracker,
+            providers=self._providers,
+        )
         return self._url
 
     def stop(self) -> None:
+        if self._session is not None:
+            unregister_harness_session(self._session.session_id)
+            self._session = None
         if self._server is not None:
             self._server.should_exit = True
         if self._thread is not None:

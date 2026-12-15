@@ -209,6 +209,22 @@ class BenchmarkMetricsCollector:
             dispatch_tracker.count_for_request_ids(measured_ids)
         )
 
+        # Fail closed if any measured non-cached 200 response lacks matching dispatch evidence.
+        unattributed_non_cache_200 = [
+            s
+            for s in measured
+            if s.status_code == 200
+            and s.cache_outcome not in _CACHE_HIT_LAYERS
+            and (
+                not s.request_id
+                or dispatch_tracker.count_for_request_id(s.request_id) < 1
+            )
+        ]
+        if unattributed_non_cache_200:
+            raise BenchmarkMeasurementError(
+                f"Invalid benchmark run: {len(unattributed_non_cache_200)} measured non-cache 200 response(s) have zero recorded mock provider dispatches"
+            )
+
         latencies = sorted(s.latency_ms for s in measured)
         error_count = sum(1 for s in measured if s.is_error)
         rate_limited_count = sum(1 for s in measured if s.status_code == 429)

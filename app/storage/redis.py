@@ -1,3 +1,5 @@
+from asyncio import CancelledError
+
 from redis.asyncio import Redis
 
 from app.storage.config import StorageConfig
@@ -31,8 +33,13 @@ class RedisStore:
         )
         try:
             await client.ping()  # type: ignore[misc]
-        except Exception:
-            await client.aclose()
+        except (Exception, CancelledError) as error:
+            try:
+                await client.aclose()
+            except Exception as cleanup_error:
+                error.add_note(
+                    f"Startup cleanup failed ({type(cleanup_error).__name__})"
+                )
             raise
         self._client = client
 

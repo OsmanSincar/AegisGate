@@ -2,12 +2,13 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from math import ceil, isfinite
 from uuid import UUID, uuid4
 
 from psycopg import Error as PostgresError
+from psycopg.rows import dict_row
 from psycopg_pool import PoolClosed
 
 from app.observability.models import (
@@ -27,6 +28,53 @@ from app.storage.postgres import PostgresPool
 logger = logging.getLogger(__name__)
 
 _SIMULATED_PROVIDER_PREFIXES = ("mock", "chaos")
+_DEFAULT_SUMMARY_WINDOW = timedelta(hours=24)
+_MAX_SUMMARY_WINDOW = timedelta(days=7)
+_MAX_CONCURRENT_SUMMARIES = 2
+
+_TENANT_SUMMARY_SQL = """
+    SELECT
+        count(*) AS total_requests,
+        count(*) FILTER (WHERE simulated) AS simulated_requests,
+        count(*) FILTER (WHERE status >= 400) AS error_count,
+        percentile_disc(ARRAY[0.50, 0.95, 0.99]) WITHIN GROUP (
+            ORDER BY latency_ms
+        ) AS latency_percentiles,
+        jsonb_build_object(
+            'HIT-L1', count(*) FILTER (WHERE cache_outcome = 'HIT-L1'),
+            'HIT-L2', count(*) FILTER (WHERE cache_outcome = 'HIT-L2'),
+            'MISS', count(*) FILTER (WHERE cache_outcome = 'MISS'),
+            'BYPASS', count(*) FILTER (WHERE cache_outcome = 'BYPASS')
+        ) AS cache_outcomes,
+        jsonb_build_object(
+            'prompt_tokens', COALESCE(sum((usage->>'prompt_tokens')::numeric)
+                FILTER (WHERE NOT simulated), 0),
+            'completion_tokens', COALESCE(sum((usage->>'completion_tokens')::numeric)
+                FILTER (WHERE NOT simulated), 0),
+            'total_tokens', COALESCE(sum((usage->>'total_tokens')::numeric)
+                FILTER (WHERE NOT simulated), 0)
+        ) AS real_usage,
+        jsonb_build_object(
+            'prompt_tokens', COALESCE(sum((usage->>'prompt_tokens')::numeric)
+                FILTER (WHERE simulated), 0),
+            'completion_tokens', COALESCE(sum((usage->>'completion_tokens')::numeric)
+                FILTER (WHERE simulated), 0),
+            'total_tokens', COALESCE(sum((usage->>'total_tokens')::numeric)
+                FILTER (WHERE simulated), 0)
+        ) AS simulated_usage,
+        sum(estimated_cost) FILTER (WHERE NOT simulated) AS real_cost,
+        count(*) FILTER (
+            WHERE NOT simulated AND estimated_cost IS NULL
+                AND cache_outcome NOT IN ('HIT-L1', 'HIT-L2')
+        ) AS unknown_cost_requests,
+        array_agg(DISTINCT pricing_version ORDER BY pricing_version)
+            FILTER (WHERE pricing_version IS NOT NULL) AS pricing_versions,
+        min(created_at) AS first_record,
+        max(created_at) AS last_record
+    FROM request_metrics
+    WHERE tenant_id = %s AND created_at >= %s AND created_at <= %s
+        AND (%s OR NOT simulated)
+"""
 
 
 class MetricsStoreUnavailable(Exception):
@@ -50,15 +98,6 @@ def _is_simulated_provider(name: str | None) -> bool:
         or lowered.startswith(f"{prefix}_")
         for prefix in _SIMULATED_PROVIDER_PREFIXES
     )
-
-
-def _compute_percentile(
-    sorted_values: Sequence[float], percentile: float
-) -> float | None:
-    if not sorted_values:
-        return None
-    rank = max(1, ceil((percentile / 100.0) * len(sorted_values)))
-    return float(sorted_values[rank - 1])
 
 
 def _extract_tenant_id(tenant: TenantContext | UUID) -> UUID:
@@ -85,6 +124,7 @@ class MetricsService:
         self._timeout_s = timeout_s
         self._clock = clock
         self._dropped_count = 0
+        self._summary_slots = asyncio.Semaphore(_MAX_CONCURRENT_SUMMARIES)
 
     @property
     def dropped_count(self) -> int:
@@ -249,63 +289,78 @@ class MetricsService:
         window_end: datetime | None = None,
         include_simulated: bool = True,
     ) -> TenantMetricsSummary:
-        """Compute tenant-scoped JSON aggregate metrics."""
+        """Read a bounded aggregate without transferring individual request rows."""
         tenant_id = _extract_tenant_id(tenant)
-        if window_start is not None and window_start.tzinfo is None:
+        if window_start is not None and window_start.utcoffset() is None:
             raise ValueError("window_start must be timezone-aware (UTC)")
-        if window_end is not None and window_end.tzinfo is None:
+        if window_end is not None and window_end.utcoffset() is None:
             raise ValueError("window_end must be timezone-aware (UTC)")
-        if (
-            window_start is not None
-            and window_end is not None
-            and window_end < window_start
-        ):
-            raise ValueError("window_end must be >= window_start")
+        explicit_window = window_start is not None and window_end is not None
+        end = (self._clock() if window_end is None else window_end).astimezone(UTC)
+        start = (
+            end - _DEFAULT_SUMMARY_WINDOW
+            if window_start is None
+            else window_start.astimezone(UTC)
+        )
+        if not timedelta(0) <= end - start <= _MAX_SUMMARY_WINDOW:
+            raise ValueError("metrics window must span between zero and seven days")
 
-        if not self._postgres.is_open:
+        # On this event loop an available slot is acquired without suspending.
+        # Reject excess load immediately rather than queueing DB work.
+        if not self._postgres.is_open or self._summary_slots.locked():
             raise MetricsStoreUnavailable()
-
-        clauses = ["tenant_id = %s"]
-        params: list[object] = [tenant_id]
-        if window_start is not None:
-            clauses.append("created_at >= %s")
-            params.append(window_start)
-        if window_end is not None:
-            clauses.append("created_at <= %s")
-            params.append(window_end)
-        if not include_simulated:
-            clauses.append("simulated = FALSE")
-
-        where_sql = " AND ".join(clauses)
-        query = f"""
-            SELECT
-                cache_outcome,
-                usage,
-                latency_ms,
-                status,
-                estimated_cost,
-                pricing_version,
-                simulated,
-                created_at
-            FROM request_metrics
-            WHERE {where_sql}
-            ORDER BY created_at ASC
-        """
-
         try:
-            async with asyncio.timeout(self._timeout_s):
+            async with self._summary_slots, asyncio.timeout(self._timeout_s):
                 async with self._postgres.pool.connection() as conn:
-                    async with conn.cursor() as cur:
-                        await cur.execute(query, tuple(params))  # type: ignore[arg-type]
-                        rows = await cur.fetchall()
+                    async with conn.cursor(row_factory=dict_row) as cur:
+                        await cur.execute(
+                            "SELECT set_config('statement_timeout', %s, true), "
+                            "set_config('work_mem', '4MB', true)",
+                            (str(max(1, ceil(self._timeout_s * 1000))),),
+                        )
+                        await cur.execute(
+                            _TENANT_SUMMARY_SQL,
+                            (tenant_id, start, end, include_simulated),
+                        )
+                        row = await cur.fetchone()
         except (PostgresError, PoolClosed, TimeoutError, RuntimeError, OSError):
             raise MetricsStoreUnavailable() from None
+        if row is None:
+            raise MetricsStoreUnavailable()
 
-        return self._aggregate_rows(
+        total = row["total_requests"]
+        errors = row["error_count"]
+        simulated = row["simulated_requests"]
+        cache_outcomes = row["cache_outcomes"]
+        p50, p95, p99 = row["latency_percentiles"] or (None, None, None)
+        span_s = 0.0
+        if explicit_window:
+            span_s = (end - start).total_seconds()
+        elif total >= 2:
+            span_s = (row["last_record"] - row["first_record"]).total_seconds()
+
+        return TenantMetricsSummary(
             tenant_id=tenant_id,
-            rows=rows,
-            window_start=window_start,
-            window_end=window_end,
+            window_start=start,
+            window_end=end,
+            total_requests=total,
+            real_requests=total - simulated,
+            simulated_requests=simulated,
+            error_count=errors,
+            error_rate=errors / total if total else 0.0,
+            rps=total / span_s if total and span_s > 0 else None,
+            latency=LatencyPercentiles(p50_ms=p50, p95_ms=p95, p99_ms=p99),
+            cache_outcomes=cache_outcomes,
+            workload_mix={
+                key: (count / total if total else 0.0)
+                for key, count in cache_outcomes.items()
+            },
+            upstream_usage=UsageTotals.model_validate(row["real_usage"]),
+            simulated_usage=UsageTotals.model_validate(row["simulated_usage"]),
+            estimated_cost_usd=row["real_cost"],
+            unknown_cost_requests=row["unknown_cost_requests"],
+            pricing_versions=tuple(sorted(row["pricing_versions"] or ())),
+            dropped_metrics_count=self._dropped_count,
         )
 
     async def list_tenant_records(
@@ -419,136 +474,3 @@ class MetricsService:
                 )
             )
         return records
-
-    def _aggregate_rows(
-        self,
-        *,
-        tenant_id: UUID,
-        rows: Sequence[tuple[object, ...]],
-        window_start: datetime | None,
-        window_end: datetime | None,
-    ) -> TenantMetricsSummary:
-        total_requests = len(rows)
-        real_requests = 0
-        simulated_requests = 0
-        error_count = 0
-        latencies: list[float] = []
-        cache_outcomes: dict[str, int] = {outcome.value: 0 for outcome in CacheOutcome}
-        real_prompt = 0
-        real_completion = 0
-        real_total = 0
-        sim_prompt = 0
-        sim_completion = 0
-        sim_total = 0
-        real_cost_sum: Decimal | None = None
-        unknown_cost_requests = 0
-        pricing_versions: set[str] = set()
-        timestamps: list[datetime] = []
-
-        for row in rows:
-            (
-                cache_outcome_raw,
-                raw_usage,
-                latency_ms_raw,
-                status_raw,
-                estimated_cost_raw,
-                pricing_version_raw,
-                simulated_raw,
-                created_at_raw,
-            ) = row
-            outcome_str = str(cache_outcome_raw)
-            cache_outcomes[outcome_str] = cache_outcomes.get(outcome_str, 0) + 1
-            latencies.append(float(latency_ms_raw))  # type: ignore[arg-type]
-            status_code = int(status_raw)  # type: ignore[arg-type]
-            if status_code >= 400:
-                error_count += 1
-            is_simulated = bool(simulated_raw)
-            if is_simulated:
-                simulated_requests += 1
-            else:
-                real_requests += 1
-
-            usage_dict = (
-                json.loads(raw_usage) if isinstance(raw_usage, str) else raw_usage
-            )
-            if isinstance(usage_dict, dict):
-                p_tok = int(usage_dict.get("prompt_tokens", 0))
-                c_tok = int(usage_dict.get("completion_tokens", 0))
-                t_tok = int(usage_dict.get("total_tokens", 0))
-                if is_simulated:
-                    sim_prompt += p_tok
-                    sim_completion += c_tok
-                    sim_total += t_tok
-                else:
-                    real_prompt += p_tok
-                    real_completion += c_tok
-                    real_total += t_tok
-
-            if not is_simulated:
-                if estimated_cost_raw is not None:
-                    cost_val = Decimal(str(estimated_cost_raw))
-                    real_cost_sum = (
-                        cost_val if real_cost_sum is None else real_cost_sum + cost_val
-                    )
-                elif outcome_str not in (
-                    CacheOutcome.HIT_L1.value,
-                    CacheOutcome.HIT_L2.value,
-                ):
-                    unknown_cost_requests += 1
-
-            if pricing_version_raw is not None:
-                pricing_versions.add(str(pricing_version_raw))
-            if isinstance(created_at_raw, datetime):
-                timestamps.append(created_at_raw)
-
-        latencies.sort()
-        percentiles = LatencyPercentiles(
-            p50_ms=_compute_percentile(latencies, 50.0),
-            p95_ms=_compute_percentile(latencies, 95.0),
-            p99_ms=_compute_percentile(latencies, 99.0),
-        )
-        error_rate = (error_count / total_requests) if total_requests > 0 else 0.0
-        workload_mix = {
-            key: (count / total_requests) if total_requests > 0 else 0.0
-            for key, count in cache_outcomes.items()
-        }
-
-        rps: float | None = None
-        if total_requests > 0:
-            if window_start is not None and window_end is not None:
-                span_s = (window_end - window_start).total_seconds()
-                if span_s > 0:
-                    rps = total_requests / span_s
-            elif len(timestamps) >= 2:
-                span_s = (timestamps[-1] - timestamps[0]).total_seconds()
-                if span_s > 0:
-                    rps = total_requests / span_s
-
-        return TenantMetricsSummary(
-            tenant_id=tenant_id,
-            window_start=window_start,
-            window_end=window_end,
-            total_requests=total_requests,
-            real_requests=real_requests,
-            simulated_requests=simulated_requests,
-            error_count=error_count,
-            error_rate=error_rate,
-            rps=rps,
-            latency=percentiles,
-            cache_outcomes=cache_outcomes,
-            workload_mix=workload_mix,
-            upstream_usage=UsageTotals(
-                prompt_tokens=real_prompt,
-                completion_tokens=real_completion,
-                total_tokens=real_total,
-            ),
-            simulated_usage=UsageTotals(
-                prompt_tokens=sim_prompt,
-                completion_tokens=sim_completion,
-                total_tokens=sim_total,
-            ),
-            estimated_cost_usd=real_cost_sum,
-            unknown_cost_requests=unknown_cost_requests,
-            pricing_versions=tuple(sorted(pricing_versions)),
-            dropped_metrics_count=self._dropped_count,
-        )

@@ -787,3 +787,149 @@ def test_incomplete_provider_response_is_not_cached(
             assert hit.usage is None and not hit.provider_attempts
 
     run_async(run())
+
+
+@pytest.mark.parametrize(
+    "stage", ["body", "auth", "cache_read", "cache_write", "metrics"]
+)
+def test_ingress_deadline_cancels_a_stalled_request_stage(
+    isolated_storage_config: StorageConfig, stage: str
+) -> None:
+    async def run() -> None:
+        async with _gateway(
+            isolated_storage_config,
+            total_timeout_s=0.25,
+            primary_steps=(MockStep(text="answer", usage=USAGE),) * 2,
+        ) as gateway:
+            services = gateway.services
+            cancelled = asyncio.Event()
+            assert services.auth is not None
+
+            async def block(*args, **kwargs):
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled.set()
+
+            async def slow_body():
+                yield b"{"
+                await block()
+
+            if stage == "body":
+                reply = await asyncio.wait_for(
+                    gateway.client.post(
+                        "/v1/chat/completions",
+                        headers=gateway.headers(),
+                        content=slow_body(),
+                    ),
+                    timeout=2,
+                )
+            else:
+                targets = {
+                    "auth": (services.auth, "authenticate"),
+                    "cache_read": (services.exact, "get"),
+                    "cache_write": (services.exact, "put"),
+                    "metrics": (services.metrics, "record"),
+                }
+                target, method = targets[stage]
+                with patch.object(target, method, side_effect=block) as stalled:
+                    reply = await asyncio.wait_for(
+                        gateway.chat(mode="exact"), timeout=2
+                    )
+                    stalled.assert_awaited_once()
+
+            await asyncio.wait_for(cancelled.wait(), timeout=2)
+            if stage == "metrics":
+                assert reply.status_code == 200
+                assert services.metrics_drops[gateway.tenants[0]] == 1
+            else:
+                _error(reply, 504, "deadline_exceeded")
+
+            dispatches = int(stage in ("cache_write", "metrics"))
+            assert gateway.primary.await_count == dispatches
+            gateway.fallback.assert_not_awaited()
+            records = await services.metrics.list_tenant_records(gateway.tenants[0])
+            matching = [
+                item
+                for item in records
+                if item.request_id == reply.headers["X-Request-ID"]
+            ]
+            assert len(matching) <= 1
+            if matching:
+                assert matching[0].status == reply.status_code
+            if stage == "cache_write":
+                repeat = await gateway.chat(mode="exact")
+                assert repeat.headers["X-Cache"] == "MISS"
+                assert gateway.primary.await_count == 2
+
+    run_async(run())
+
+
+def test_caller_cancellation_does_not_write_cache_or_metrics(
+    isolated_storage_config: StorageConfig,
+) -> None:
+    async def run() -> None:
+        async with _gateway(isolated_storage_config) as gateway:
+            entered = asyncio.Event()
+
+            async def block(*args, **kwargs):
+                entered.set()
+                await asyncio.Future()
+
+            with (
+                patch.object(gateway.primary, "side_effect", block),
+                patch.object(
+                    gateway.services.exact, "put", new_callable=AsyncMock
+                ) as put,
+                patch.object(
+                    gateway.services.metrics, "record", new_callable=AsyncMock
+                ) as record,
+            ):
+                request = asyncio.create_task(gateway.chat(mode="exact"))
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                request.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await request
+
+            put.assert_not_awaited()
+            record.assert_not_awaited()
+            gateway.fallback.assert_not_awaited()
+
+    run_async(run())
+
+
+@pytest.mark.parametrize("stage", ["auth", "metrics"])
+def test_deadline_reply_does_not_wait_for_cancellation_cleanup(
+    isolated_storage_config: StorageConfig, stage: str
+) -> None:
+    async def run() -> None:
+        async with _gateway(isolated_storage_config, total_timeout_s=0.25) as gateway:
+            services = gateway.services
+            assert services.auth is not None
+            interrupted = asyncio.Event()
+            release = asyncio.Event()
+
+            async def slow_cleanup(*args, **kwargs):
+                try:
+                    await asyncio.Future()
+                finally:
+                    interrupted.set()
+                    await release.wait()
+
+            target, method = (
+                (services.auth, "authenticate")
+                if stage == "auth"
+                else (services.metrics, "record")
+            )
+            try:
+                with patch.object(target, method, side_effect=slow_cleanup):
+                    response = await asyncio.wait_for(gateway.chat(), timeout=2)
+                    await asyncio.wait_for(interrupted.wait(), timeout=2)
+                    assert response.status_code == (504 if stage == "auth" else 200)
+                    assert len(services.request_cleanup) == 1
+            finally:
+                release.set()
+                await services.drain_request_cleanup()
+            assert not services.request_cleanup
+
+    run_async(run())

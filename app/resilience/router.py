@@ -74,11 +74,20 @@ class Router:
         self._attempt_timeout_s = attempt_timeout_s
         self._clock = clock
 
-    async def generate(self, request: ProviderRequest) -> ProviderResponse:
-        return (await self.generate_with_attempts(request)).response
+    async def generate(
+        self, request: ProviderRequest, *, remaining_s: float | None = None
+    ) -> ProviderResponse:
+        return (
+            await self.generate_with_attempts(request, remaining_s=remaining_s)
+        ).response
 
-    async def generate_with_attempts(self, request: ProviderRequest) -> RoutingResult:
-        deadline = self._clock() + self._total_timeout_s
+    async def generate_with_attempts(
+        self, request: ProviderRequest, *, remaining_s: float | None = None
+    ) -> RoutingResult:
+        budget = self._total_timeout_s
+        if remaining_s is not None:
+            budget = min(budget, remaining_s)
+        deadline = self._clock() + budget
         attempts = 0
 
         for provider, breaker, attempt_limit in self._routes:

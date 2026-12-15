@@ -94,7 +94,7 @@ def create_app(
                 else None
             )
             ttl_s = storage.config.default_cache_ttl_s
-            application.state.gateway = GatewayServices(
+            services = GatewayServices(
                 settings=config,
                 storage=storage,
                 auth=auth,
@@ -118,6 +118,8 @@ def create_app(
                     else None,
                 ),
             )
+            resources.push_async_callback(services.drain_request_cleanup)
+            application.state.gateway = services
             try:
                 yield
             finally:

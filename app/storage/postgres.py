@@ -1,3 +1,5 @@
+from asyncio import CancelledError
+
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
@@ -40,8 +42,13 @@ class PostgresPool:
         )
         try:
             await pool.open(wait=True, timeout=self._config.connect_timeout_s)
-        except Exception:
-            await pool.close()
+        except (Exception, CancelledError) as error:
+            try:
+                await pool.close()
+            except Exception as cleanup_error:
+                error.add_note(
+                    f"Startup cleanup failed ({type(cleanup_error).__name__})"
+                )
             raise
         self._pool = pool
 

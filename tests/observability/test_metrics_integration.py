@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -16,6 +17,7 @@ from app.observability import (
     PricingCatalog,
     ProviderAttemptMetric,
 )
+from app.observability.metrics import _TENANT_SUMMARY_SQL
 from app.providers import ProviderResponse, ProviderUsage
 from app.security import TenantContext
 from app.storage import StorageConfig, run_async, storage_lifespan
@@ -67,8 +69,12 @@ def test_tenant_isolation_honest_cost_mock_labeling_and_aggregates(
                     (tenant_a_id, "tenant-a", tenant_b_id, "tenant-b"),
                 )
 
-            service = MetricsService(storage.postgres, pricing_catalog=_catalog())
             t0 = datetime(2026, 12, 14, 10, 0, 0, tzinfo=UTC)
+            service = MetricsService(
+                storage.postgres,
+                pricing_catalog=_catalog(),
+                clock=lambda: t0 + timedelta(minutes=1),
+            )
 
             records_a = [
                 service.build_record(
@@ -322,5 +328,140 @@ def test_metrics_write_failure_and_outage_degrade_safely(
                 await service.query_tenant_summary(tenant_id)
 
             assert isolated_storage_config.database_dsn not in caplog.text
+
+    run_async(scenario())
+
+
+def test_summary_uses_bounded_window_and_indexed_sql_aggregates(
+    isolated_storage_config: StorageConfig,
+) -> None:
+    async def scenario() -> None:
+        async with storage_lifespan(
+            isolated_storage_config, run_migrations=True
+        ) as storage:
+            tenant = uuid4()
+            other_tenant = uuid4()
+            now = datetime(2026, 12, 15, 10, tzinfo=UTC)
+            start = now - timedelta(hours=24)
+            service = MetricsService(storage.postgres, clock=lambda: now)
+            async with storage.postgres.pool.connection() as conn:
+                await conn.execute(
+                    "INSERT INTO tenants (id, name) VALUES (%s, 'a'), (%s, 'b')",
+                    (tenant, other_tenant),
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO request_metrics (
+                        id, request_id, tenant_id, cache_outcome, provider_attempts,
+                        usage, latency_ms, status, simulated, created_at
+                    )
+                    SELECT gen_random_uuid(), gen_random_uuid()::text, %s, 'MISS', '[]',
+                        '{"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}',
+                        n, 200, false, %s
+                    FROM generate_series(1, 10000) AS n
+                    """,
+                    (tenant, start),
+                )
+                for owner, timestamp in (
+                    (tenant, start - timedelta(microseconds=1)),
+                    (tenant, now + timedelta(microseconds=1)),
+                    (tenant, now),
+                    (other_tenant, now),
+                ):
+                    row = service.build_record(
+                        request_id=uuid4().hex,
+                        tenant=owner,
+                        cache_outcome=CacheOutcome.HIT_L1,
+                        latency_ms=0,
+                        status=200,
+                        created_at=timestamp,
+                    )
+                    await conn.execute(
+                        """
+                        INSERT INTO request_metrics (
+                            id, request_id, tenant_id, cache_outcome, provider_attempts,
+                            latency_ms, status, created_at
+                        ) VALUES (gen_random_uuid(), %s, %s, 'HIT-L1', '[]', 0, 200, %s)
+                        """,
+                        (row.request_id, row.tenant_id, row.created_at),
+                    )
+                await conn.execute("SET LOCAL enable_seqscan = off")
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "EXPLAIN " + _TENANT_SUMMARY_SQL, (tenant, start, now, True)
+                    )
+                    plan = "\n".join(row[0] for row in await cur.fetchall())
+                assert "Aggregate" in plan
+                assert "idx_request_metrics_tenant_created_at" in plan
+
+            summary = await service.query_tenant_summary(tenant)
+            assert (summary.window_start, summary.window_end) == (start, now)
+            assert summary.total_requests == 10_001
+            assert summary.cache_outcomes["HIT-L1"] == 1
+            assert summary.upstream_usage.total_tokens == 50_000
+            assert summary.latency.p50_ms == 5_000
+            assert summary.latency.p95_ms == 9_500
+            assert summary.latency.p99_ms == 9_900
+            assert summary.unknown_cost_requests == 10_000
+            assert summary.estimated_cost_usd is None
+            with pytest.raises(ValueError, match="seven days"):
+                await service.query_tenant_summary(
+                    tenant, window_start=now - timedelta(days=8), window_end=now
+                )
+
+    run_async(scenario())
+
+
+def test_summary_limits_concurrent_queries_and_recovers_after_timeout(
+    isolated_storage_config: StorageConfig,
+) -> None:
+    async def scenario() -> None:
+        async with storage_lifespan(
+            isolated_storage_config, run_migrations=True
+        ) as storage:
+            tenant = uuid4()
+            service = MetricsService(storage.postgres, timeout_s=1)
+            async with storage.postgres.pool.connection() as locker:
+                await locker.execute(
+                    "LOCK TABLE request_metrics IN ACCESS EXCLUSIVE MODE"
+                )
+                queries = [
+                    asyncio.create_task(service.query_tenant_summary(tenant))
+                    for _ in range(2)
+                ]
+                try:
+                    # Wait for both statements to be blocked by the real table lock.
+                    async with (
+                        asyncio.timeout(0.75),
+                        storage.postgres.pool.connection() as observer,
+                    ):
+                        while True:
+                            await observer.execute("SELECT pg_stat_clear_snapshot()")
+                            cursor = await observer.execute("""
+                                SELECT count(*) FROM pg_stat_activity
+                                WHERE datname = current_database()
+                                    AND pid <> pg_backend_pid()
+                                    AND wait_event_type = 'Lock'
+                                    AND query LIKE '%percentile_disc%'
+                                """)
+                            if await cursor.fetchone() == (2,):
+                                break
+                            await asyncio.sleep(0.01)
+                    with pytest.raises(MetricsStoreUnavailable):
+                        await asyncio.wait_for(
+                            service.query_tenant_summary(tenant), 0.25
+                        )
+                    results = await asyncio.wait_for(
+                        asyncio.gather(*queries, return_exceptions=True), 3
+                    )
+                    assert all(
+                        isinstance(result, MetricsStoreUnavailable)
+                        for result in results
+                    )
+                finally:
+                    for query in queries:
+                        query.cancel()
+                    await asyncio.gather(*queries, return_exceptions=True)
+            assert (await service.query_tenant_summary(tenant)).total_requests == 0
 
     run_async(scenario())

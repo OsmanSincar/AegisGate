@@ -1,3 +1,4 @@
+from asyncio import CancelledError
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,8 +24,8 @@ class StorageManager:
         run_migrations: bool = False,
         migrations_dir: Path = DEFAULT_MIGRATIONS_DIR,
     ) -> MigrationReport | None:
-        await self.postgres.open()
         try:
+            await self.postgres.open()
             await self.redis.open()
             if run_migrations:
                 return await apply_migrations(
@@ -32,8 +33,13 @@ class StorageManager:
                     migrations_dir=migrations_dir,
                 )
             return None
-        except Exception:
-            await self.shutdown()
+        except (Exception, CancelledError) as error:
+            try:
+                await self.shutdown()
+            except Exception as cleanup_error:
+                error.add_note(
+                    f"Startup cleanup failed ({type(cleanup_error).__name__})"
+                )
             raise
 
     async def shutdown(self) -> None:

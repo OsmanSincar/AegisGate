@@ -1,7 +1,8 @@
+import asyncio
 import logging
 from dataclasses import dataclass, field, replace
-from time import monotonic, time
-from typing import Literal
+from time import perf_counter, time
+from typing import Literal, TypeVar
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Request
@@ -34,6 +35,7 @@ from app.storage import StorageManager
 router = APIRouter()
 _LOGGER = logging.getLogger(__name__)
 _MAX_BODY_BYTES = 65_536
+_T = TypeVar("_T")
 
 
 class GatewayError(Exception):
@@ -95,6 +97,42 @@ class GatewayServices:
     metrics: MetricsService
     simulated: bool | None = None
     metrics_drops: dict[UUID, int] = field(default_factory=dict)
+    request_cleanup: set[asyncio.Task] = field(default_factory=set, repr=False)
+
+    def cancel_request_work(self, task: asyncio.Task) -> None:
+        self.request_cleanup.add(task)
+        task.add_done_callback(self._request_work_finished)
+        task.cancel()
+
+    def _request_work_finished(self, task: asyncio.Task) -> None:
+        self.request_cleanup.discard(task)
+        if not task.cancelled():
+            # Consume an exception raised during cancellation cleanup.
+            task.exception()
+
+    async def drain_request_cleanup(self) -> None:
+        if self.request_cleanup:
+            await asyncio.gather(*self.request_cleanup, return_exceptions=True)
+
+
+async def _before_deadline(
+    services: GatewayServices, task: asyncio.Task[_T], deadline: float
+) -> _T:
+    try:
+        # A SelectorEventLoop timer can wake early on Windows. Check the
+        # high-resolution monotonic clock before treating a wakeup as expiry.
+        while (remaining := deadline - perf_counter()) > 0:
+            done, _ = await asyncio.wait((task,), timeout=remaining)
+            if done:
+                return task.result()
+    except asyncio.CancelledError:
+        services.cancel_request_work(task)
+        raise
+
+    # Drivers can take longer than the request budget to cancel an in-flight
+    # operation. Keep cleanup owned by the lifespan, outside the reply path.
+    services.cancel_request_work(task)
+    raise TimeoutError
 
 
 def _invalid_request() -> GatewayError:
@@ -103,6 +141,10 @@ def _invalid_request() -> GatewayError:
 
 def _unavailable() -> GatewayError:
     return GatewayError(503, "upstream_unavailable", "No healthy provider")
+
+
+def _deadline_exceeded() -> GatewayError:
+    return GatewayError(504, "deadline_exceeded", "Request deadline exceeded")
 
 
 def _security_unavailable() -> GatewayError:
@@ -184,17 +226,15 @@ async def _enforce_rate_limit(services: GatewayServices, tenant: TenantContext) 
 
 
 async def _generate(
-    services: GatewayServices, request: ProviderRequest
+    services: GatewayServices, request: ProviderRequest, *, remaining_s: float
 ) -> ProviderResponse:
     if services.upstream is None:
         raise _unavailable()
     try:
-        return await services.upstream.generate(request)
+        return await services.upstream.generate(request, remaining_s=remaining_s)
     except RoutingError as error:
         if error.status_code == 504:
-            raise GatewayError(
-                504, "deadline_exceeded", "Request deadline exceeded"
-            ) from None
+            raise _deadline_exceeded() from None
         raise _unavailable() from None
     except ProviderError as error:
         if error.kind is ProviderErrorKind.INVALID_REQUEST:
@@ -240,18 +280,33 @@ def _completion(
 @router.post("/v1/chat/completions")
 async def chat_completions(request: Request) -> JSONResponse:
     request_id = uuid4().hex
-    started = monotonic()
+    started = perf_counter()
     services: GatewayServices = request.app.state.gateway
+    budget_s = services.settings.total_timeout_s
+    deadline = started + budget_s
+    # Leave a bounded tail for recording the outcome, including a timed-out attempt.
+    work_deadline = deadline - min(0.050, budget_s / 2)
     tenant: TenantContext | None = None
     outcome = CacheOutcome.BYPASS
     response: ProviderResponse | None = None
     attempts = []
     trace_token = attempt_trace.set(attempts)
-    try:
+
+    def remaining_work() -> float:
+        remaining = work_deadline - perf_counter()
+        if remaining <= 0:
+            raise _deadline_exceeded()
+        return remaining
+
+    async def process() -> JSONResponse:
+        nonlocal tenant, outcome, response
         chat = await _parse_chat(request)
+        remaining_work()
         mode = _cache_mode(request)
         tenant = await _authenticate(request, services)
+        remaining_work()
         await _enforce_rate_limit(services, tenant)
+        remaining_work()
         if chat.model not in tenant.allowed_models:
             raise _invalid_request()
         scoped_tenant = _cache_scope(request, services.settings, tenant)
@@ -267,7 +322,11 @@ async def chat_completions(request: Request) -> JSONResponse:
         )
 
         async def generate() -> ProviderResponse:
-            return await _generate(services, upstream_request)
+            answer = await _generate(
+                services, upstream_request, remaining_s=remaining_work()
+            )
+            remaining_work()
+            return answer
 
         result = await services.semantic.resolve(
             services.exact,
@@ -280,9 +339,19 @@ async def chat_completions(request: Request) -> JSONResponse:
         )
         outcome = result.outcome
         response = result.response
-        http_response = _completion(upstream_request, response, outcome)
+        remaining_work()
+        return _completion(upstream_request, response, outcome)
+
+    try:
+        http_response = await _before_deadline(
+            services, asyncio.create_task(process()), work_deadline
+        )
     except GatewayError as error:
         http_response = error.response(request_id)
+    except TimeoutError:
+        # Give cancellation a turn to capture any completed provider telemetry.
+        await asyncio.sleep(0)
+        http_response = _deadline_exceeded().response(request_id)
     except Exception:
         _LOGGER.error("gateway request failed")
         http_response = _unavailable().response(request_id)
@@ -292,17 +361,23 @@ async def chat_completions(request: Request) -> JSONResponse:
     # Unknown credentials have no verified tenant under which to persist telemetry.
     if tenant is not None:
         try:
+            if perf_counter() >= deadline:
+                raise TimeoutError
             metric = services.metrics.build_record(
                 request_id=request_id,
                 tenant=tenant,
                 cache_outcome=MetricCacheOutcome(outcome.value),
-                latency_ms=(monotonic() - started) * 1000,
+                latency_ms=(perf_counter() - started) * 1000,
                 status=http_response.status_code,
                 provider_attempts=attempts,
                 simulated=services.simulated,
                 response=response,
             )
-            written = await services.metrics.record(metric)
+            if perf_counter() >= deadline:
+                raise TimeoutError
+            written = await _before_deadline(
+                services, asyncio.create_task(services.metrics.record(metric)), deadline
+            )
         except Exception as error:
             services.metrics._record_drop(type(error).__name__)
             written = False

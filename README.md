@@ -121,7 +121,7 @@ uv run --locked --offline python -m app.main
 
 ## Docker Compose Usage
 
-`compose.yaml` defines no fixed `container_name` so isolated projects can run side by side using `-p <project>` and port overrides:
+`compose.yaml` defines no fixed `container_name`, so isolated projects can run side by side using `-p <project>` and port overrides. Before using the `app` profile, supply the runtime HMAC secret, both adapter credentials and a gateway configuration with matching `gemini_models` and `groq_models` logical aliases. Set `AEGISGATE_MODEL_DIR` to the pinned model directory for L2. Compose mounts it read-only. The app healthcheck probes `/health/ready` and requires configured authentication and providers.
 
 ```powershell
 # Infrastructure only (recommended for local development & tests)
@@ -146,6 +146,7 @@ See `.env.example` for the minimal default (`AEGISGATE_APP_NAME=AegisGate`). Nev
 | `AEGISGATE_CACHE_TTL_S` | `300` | Shared L1/L2 cache TTL in seconds |
 | `AEGISGATE_API_KEY_HMAC_SECRET` | *(unset)* | Server secret (>=32 bytes) for HMAC-SHA256 API key digests |
 | `AEGISGATE_GATEWAY_CONFIG` | `{}` | JSON object validated by `GatewaySettings` (tenant allowlists, scopes, FAQ map, timeouts, rate limits, pricing) |
+| `AEGISGATE_MODEL_DIR` | `./models/multilingual-e5-small` | Host model directory mounted read-only by Compose |
 | `AEGISGATE_TEST_MODEL_DIR` | `models/multilingual-e5-small` | Path to pinned local ONNX artifacts for tests |
 | `GEMINI_API_KEY`, `GROQ_API_KEY` | *(unset)* | Optional live provider credentials (unused in tests/benchmarks) |
 
@@ -199,48 +200,34 @@ Response headers include `X-Request-ID`, `X-Cache` (`HIT-L1`, `HIT-L2`, `MISS`, 
 
 ## Security, Resilience & Cache Policies
 
-- **Authentication & Isolation:** Tenant and key identity are resolved strictly server-side from HMAC-SHA256 digests with constant-time comparison; client tenant headers are not trusted. Cache keys and `/metrics` queries are isolated per `tenant_id` and `user_scope`.
+- **Authentication & Isolation:** Tenant and key identity are resolved strictly server-side from HMAC-SHA256 digests with constant-time comparison; client tenant headers are not trusted. Cache keys are isolated by tenant and user scope. `/metrics` aggregates are scoped to the authenticated tenant.
 - **Atomic Rate Limiting:** Fixed-window Redis Lua script executes `INCR` + `PEXPIRE` atomically and fails closed (`503`) if Redis is unavailable.
-- **Resilience:** Total monotonic deadline (`12s` default), per-attempt timeout capped by remaining deadline (`4s` default), at most 1 primary retry on transient `5xx`/network/timeout, 1 fallback attempt, `429` cooldown skipping same-provider retries, and per-provider circuit breaker (`CLOSED -> OPEN -> HALF_OPEN` single probe). Deadline-capped timeouts do not trigger spurious retries or fallback.
+- **Resilience:** The monotonic ingress deadline (`12s` default) covers request parsing, security, cache, providers and best-effort metrics. The per-attempt timeout (`4s` default) is capped by the remaining budget, at most 1 primary retry on transient `5xx`/network/timeout, 1 fallback attempt, `429` cooldown skipping same-provider retries, and per-provider circuit breaker (`CLOSED -> OPEN -> HALF_OPEN` single probe). Deadline-capped timeouts do not trigger spurious retries or fallback.
 - **Cache Safety:** Default `BYPASS`. Exact L1 requires server allowlist match; semantic L2 requires curated single-turn FAQ intent allowlist + pre-ranking SQL filter (`tenant_id`, `user_scope`, `context_hash`, `embedding_revision`, `intent_id`, `expires_at`) + cosine similarity `>= 0.92`. Incomplete provider answers (`finish_reason != "stop"` or blank text) are never written to L1 or L2. Cache hits return `usage: null` and are never billed as new upstream tokens.
+
+- **Message order and metrics:** System messages form a leading block followed by at least one user or assistant message. `/metrics` returns tenant-scoped PostgreSQL summaries for the latest 24 hours. The service caps explicit summary windows at seven days, queries at two seconds and simultaneous summaries at two per gateway.
 
 ## Measured Benchmark Results (Simulated Providers Only)
 
-> **Important:** All benchmark numbers below were measured against the **real FastAPI gateway (`create_app`), real Docker Compose PostgreSQL/pgvector, real Redis, and real CPU ONNX (`intfloat/multilingual-e5-small`)** using **deterministic `MockProvider` / `Chaos` upstreams** (`primary_delay_ms=25.0`, `fallback_delay_ms=40.0`, `simulated=true`). They **do not** represent live Gemini/Groq latency or real monetary savings. Full details and raw JSON outputs are in [docs/results/V1_VALIDATION_REPORT.md](docs/results/V1_VALIDATION_REPORT.md) and [docs/results/summary.md](docs/results/summary.md).
+Candidate `534a98f` ran on real FastAPI, PostgreSQL/pgvector, Redis and CPU ONNX, using deterministic Mock/Chaos providers with 25 ms primary and 40 ms fallback delays. The hardened Locust runner verifies the loopback listener before traffic and counts actual invocations of the simulated Mock/Chaos providers. These counts represent local mock execution and imply no live provider traffic. See the [validation report](docs/results/hardening/VALIDATION_REPORT.md) and [historical baseline](docs/results/V1_VALIDATION_REPORT.md).
 
-**Environment:** Windows 11, 12 CPU cores, CPython `3.12.0`, Docker Engine `29.10.1`, ONNX Runtime `1.32.0` (CPU), Locust `2.48.0`, base commit `2b9efa7`.
+| Run | Requests | p50 / p95 / p99 (ms) | RPS | Error | L1 / L2 HIT | Simulated provider dispatches | False HIT / expected HIT misses |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [`cache_off_run1`](docs/results/hardening/raw/cache_off_run1.json) | 360 | 31.00 / 47.00 / 47.00 | 84.71 | 0.00% | 0.00% / 0.00% | 360 | 0 / 0 |
+| [`cache_off_run2`](docs/results/hardening/raw/cache_off_run2.json) | 354 | 31.00 / 47.00 / 63.00 | 83.59 | 0.00% | 0.00% / 0.00% | 354 | 0 / 0 |
+| [`chaos_fallback_run1`](docs/results/hardening/raw/chaos_fallback_run1.json) | 206 | 47.00 / 79.00 / 219.00 | 55.86 | 0.00% | 0.00% / 0.00% | 247 | 0 / 0 |
+| [`concurrent_rate_limit_run1`](docs/results/hardening/raw/concurrent_rate_limit_run1.json) | 557 | 16.00 / 16.00 / 47.00 | 173.84 | 94.61% | 0.00% / 0.00% | 30 | 0 / 0 |
+| [`l1_exact_run1`](docs/results/hardening/raw/l1_exact_run1.json) | 459 | 16.00 / 47.00 / 78.00 | 106.82 | 0.00% | 79.74% / 0.00% | 93 | 0 / 0 |
+| [`l1_exact_run2`](docs/results/hardening/raw/l1_exact_run2.json) | 372 | 16.00 / 62.00 / 578.00 | 87.86 | 0.00% | 81.18% / 0.00% | 70 | 0 / 0 |
+| [`l2_semantic_run1`](docs/results/hardening/raw/l2_semantic_run1.json) | 548 | 16.00 / 47.00 / 47.00 | 115.37 | 0.00% | 70.80% / 0.00% | 160 | 0 / 0 |
+| [`l2_semantic_run2`](docs/results/hardening/raw/l2_semantic_run2.json) | 546 | 16.00 / 47.00 / 47.00 | 116.87 | 0.00% | 70.70% / 0.00% | 160 | 0 / 0 |
+| [`mixed_run1`](docs/results/hardening/raw/mixed_run1.json) | 524 | 16.00 / 47.00 / 78.00 | 110.69 | 0.00% | 50.19% / 0.00% | 261 | 0 / 0 |
 
-### Cold-Start vs Warm Latency
-
-| Path | Condition | Latency (ms) | `X-Cache` |
-|---|---|---:|---|
-| `cache_off` | Cold first request | `50.621` | `BYPASS` |
-| `l1_exact` | Cold miss -> Warm L1 hit | `46.365` -> `8.023` | `MISS` -> `HIT-L1` |
-| `l2_semantic` | Cold seed -> Warm unpromoted paraphrase | `45.959 - 63.213` -> `16.023 - 19.756` | `MISS` -> `HIT-L2` |
-
-### Post-Warmup Locust Runs (4 Users; 6 Users for Rate Limit)
-
-| Scenario | Measured Reqs | p50 (ms) | p95 (ms) | p99 (ms) | RPS | Error Rate | Cache Hit Rate | Upstream Calls |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `cache_off` (Run 1 / Run 2) | 384 / 402 | 31.0 / 31.0 | 47.0 / 47.0 | 63.0 / 47.0 | 93.5 / 97.5 | 0.00% | 0.00% | 384 / 402 |
-| `l1_exact` (Run 1 / Run 2) | 562 / 532 | 15.0 / 16.0 | 31.0 / 32.0 | 47.0 / 47.0 | 137.3 / 129.0 | 0.00% | 79.72% / 79.70% | 114 / 108 |
-| `l2_semantic` (Run 1 / Run 2)* | 642 / 574 | 16.0 / 16.0 | 32.0 / 32.0 | 47.0 / 47.0 | 139.7 / 124.5 | 0.00% | 71.34% / 71.43% | 184 / 164 |
-| `mixed` | 575 | 16.0 | 47.0 | 47.0 | 125.2 | 0.00% | 52.17% | 275 |
-| `chaos_fallback` | 218 | 47.0 | 78.0 | 94.0 | 60.1 | 0.00% | 0.00% | 218 |
-| `concurrent_rate_limit` (quota=30/60s) | 592 | 16.0 | 16.0 | 79.0 | 190.4 | 94.93% (`562` HTTP `429`) | 0.00% | 30 (`30` HTTP `200`) |
-
-\* Steady-state `l2_semantic` hits are promoted to Redis L1 during warmup with preserved TTL; all negative/ambiguous controls (`184` in Run 1, `164` in Run 2) bypassed with `0` false hits.
-
-### Semantic Cache Accuracy (`N = 14`, Real CPU ONNX, `threshold = 0.92`)
-
-- **True Positives (`TP` / `HIT-L2`):** `6` / `8` positive paraphrases (`16.02 - 19.76 ms`)
-- **False Negatives (`FN` / `MISS`):** `2` / `8` positive paraphrases (safely fell back to upstream)
-- **True Negatives (`TN` / `BYPASS`):** `6` / `6` negative, negated, number-changed, and ambiguous controls
-- **False Positives (`FP` / wrong `HIT-L2`):** `0` / `6`
+The chaos run recorded 61 primary and 186 fallback dispatches. The quota run admitted 30 and returned HTTP 429 for 527 requests, with 30 dispatches. The 429 responses are included in the error rate. The separate 14-case semantic check recorded 6/8 correct hits, 2 false misses and 0/6 false hits on negative controls. See the [cold and warm timings](docs/results/hardening/raw/cold_start.json).
 
 ## Opt-In Live Provider Adapter Smoke Tests (Separate from Benchmarks)
 
-Direct single-request opt-in smoke tests were executed against the real `GeminiProvider` and `GroqProvider` HTTP adapters (`cache=off`, no automatic retry/fallback, `simulated=false`, unknown pricing -> `estimated_cost=null`, verified secret-free metric records):
+Historical TASK-014 direct single-request opt-in smoke tests were executed against the real `GeminiProvider` and `GroqProvider` HTTP adapters (`cache=off`, no automatic retry/fallback, `simulated=false`, unknown pricing -> `estimated_cost=null`, verified secret-free metric records):
 
 | Provider Adapter | Model (`selected` -> `actual`) | Request Budget | `finish_reason` | Reply | Latency (ms) | Usage (`prompt` / `completion` / `total`) | Notes |
 |---|---|---|---|---|---:|---|---|
@@ -253,7 +240,7 @@ Direct single-request opt-in smoke tests were executed against the real `GeminiP
 ## Reproducing Tests & Benchmarks
 
 ```powershell
-# Full local CI suite (lock, Ruff lint/format, Compose config, 191 tests with zero skips)
+# Full local CI suite (lock, Ruff lint/format, Compose config, 246 tests with zero skips)
 $env:AEGISGATE_TEST_MODEL_DIR = "models/multilingual-e5-small"
 .\scripts\ci_check.ps1 -PythonVersion 3.12 -Offline
 
@@ -266,16 +253,16 @@ uv run --locked --offline python -m pytest -q
 # Python 3.11 unit compatibility check
 uv run --locked --python 3.11 --isolated python -m pytest -q tests/test_health.py tests/providers/ tests/resilience/ tests/cache/test_policy.py tests/observability/test_metrics_unit.py tests/benchmark/test_benchmark_safety_and_workloads.py
 
-# Headless Locust benchmark against a local mock/chaos gateway (fails closed on live endpoints/keys)
-uv run --locked --offline python -m scripts.benchmark.runner --scenario l1_exact --host http://127.0.0.1:8000 --seed 101 --users 4 --spawn-rate 4 --warmup-s 1 --duration-s 4 --provider-mode mock
+# Reproduce the integrated Mock/Chaos results with isolated Docker services
+uv run --locked --offline python -m docs.results.hardening.reproduce
 ```
 
 ## Known Limitations & Current Verification Status
 
 - **Single-Worker Breaker State:** Circuit breaker state is in-process (`app/resilience/breaker.py`); multi-worker breaker consistency is not claimed in V1.
 - **V1 Scope Boundaries:** No streaming (`stream=true` rejected with `422`), tool calling, multimodal inputs, cross-encoder/NLI reranking, Grafana/UI dashboard, or intelligent model routing (deferred to V2).
-- **Semantic Cache Boundaries:** Evaluated on `N = 14` curated queries (`0 FP`, `2 FN`); zero false hits on this dataset does not guarantee zero false hits on arbitrary text.
+- **Semantic cache boundaries:** The separate 14-case semantic check recorded 6/8 correct hits, 2 false misses and 0/6 false hits on negative controls. The tested queries are curated.
 - **Current Verification Status:**
-  - **GitHub Actions CI (Remote, Python 3.11 & 3.12):** Verified `success` on `main` (`d1403c9`, run `49316989447`) across `lint-and-lock`, `Unit and isolated integration tests (Python 3.11)`, and `Unit and isolated integration tests (Python 3.12)` with zero skipped tests.
+  - **Release candidate:** Local CI on `534a98f` passed 246 tests with zero skips. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold.
   - **Live Provider Adapter Smoke Tests:** Verified via single opt-in requests directly against `GeminiProvider` and `GroqProvider` (see table above). Full end-to-end live-provider HTTP gateway traffic and live failover were not load-tested.
   - **Simulated Benchmarks Only:** All Locust throughput/latency tables reflect local deterministic Mock/Chaos providers (`simulated=true`), not live upstream API performance.

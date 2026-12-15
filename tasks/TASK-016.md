@@ -26,4 +26,12 @@ Resolve V1-A02, V1-A04 and V1-A07 in [the audit](../docs/AUDIT_V1.md). Bound met
 - `python -B -m pytest -q -r s --tb=short -p no:cacheprovider` — exit 0, 205 passed in 102.23s, zero skipped on Windows Python 3.12.0. Real local Redis, PostgreSQL/pgvector and pinned CPU ONNX used. Upstreams were deterministic mocks.
 - `python -m ruff check --no-cache app tests infra scripts` and `python -m ruff format --no-cache --check app tests infra scripts` — exit 0, 72 files formatted. `uv lock --check --offline` (0.13.15) — exit 0, 78 packages. `git diff --check` — exit 0.
 - Limits — A write already submitted to a storage server before cancellation may complete on that server. Cancelled requests do not retry writes.
-- Next action — Owner review and merge decision. No follow-on task started.
+- Next action — Owner review and merge decision.
+
+### Repeated cancellation follow-up
+
+- Baseline — `1d2cb08` on `task/016-runtime-hardening`. Three added real-service regressions reproduced PostgreSQL and Redis connections surviving interrupted cleanup and a concurrent shutdown returning early.
+- Fixed — `app/storage/{postgres,redis,lifecycle}.py` retain provisional and active handles through close. Each cleanup has a retained task, all shutdown callers join it, and caller cancellation propagates after cleanup even when repeated. PostgreSQL uses its bounded worker join and Redis uses the configured socket disconnect timeout. Shutdown can be called again after completion.
+- Regression coverage — `tests/storage/test_startup_cancellation.py` pauses real PostgreSQL pool shutdown and Redis client close, cancels again while cleanup is running, releases the barrier, and verifies that the captured connections are closed. Redis coverage also verifies concurrent shutdown waits for the same cleanup. The existing startup, Router and metrics tests were preserved.
+- `python -B -m pytest -q -r s --tb=short -p no:cacheprovider` — exit 0, 208 passed in 89.56s, zero skipped. Real PostgreSQL/pgvector, Redis and local pinned ONNX were used with mock upstreams. Targeted startup, Router and metrics run — 34 passed.
+- `python -m ruff check --no-cache app tests infra scripts` and `python -m ruff format --no-cache --check app tests infra scripts` — exit 0, 72 files formatted. `uv lock --check --offline` — exit 0, 78 packages. `git diff --check` — exit 0.

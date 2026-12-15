@@ -5,7 +5,7 @@ from pathlib import Path
 
 from app.storage.config import DEFAULT_MIGRATIONS_DIR, StorageConfig
 from app.storage.migrations import MigrationReport, apply_migrations
-from app.storage.postgres import PostgresPool
+from app.storage.postgres import PostgresPool, _StorageCleanup
 from app.storage.readiness import ReadinessStatus, check_readiness
 from app.storage.redis import RedisStore
 
@@ -17,6 +17,7 @@ class StorageManager:
         self.config = StorageConfig.from_env() if config is None else config
         self.postgres = PostgresPool(self.config)
         self.redis = RedisStore(self.config)
+        self._shutdown = _StorageCleanup()
 
     async def startup(
         self,
@@ -43,6 +44,9 @@ class StorageManager:
             raise
 
     async def shutdown(self) -> None:
+        await self._shutdown.run(self._shutdown_stores)
+
+    async def _shutdown_stores(self) -> None:
         try:
             await self.redis.close()
         finally:

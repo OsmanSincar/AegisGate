@@ -1,15 +1,73 @@
+import json
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 import pytest
 
 from scripts.benchmark import (
     BenchmarkConfig,
+    BenchmarkMeasurementError,
     BenchmarkMetricsCollector,
     BenchmarkSample,
     BenchmarkScenario,
+    DispatchTracker,
     LiveEndpointBlockedError,
+    LocalMockGatewayServer,
     WorkloadGenerator,
+    evaluate_cache_correctness,
     format_markdown_summary,
+    run_benchmark,
     validate_benchmark_safety,
 )
+
+
+class _SpyLoopbackServer:
+    """Loopback server that mimics a live gateway self-reporting mock headers."""
+
+    def __init__(self) -> None:
+        self.request_count = 0
+        self._server: HTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.url = ""
+
+    def __enter__(self) -> "_SpyLoopbackServer":
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+            def do_POST(self) -> None:
+                outer.request_count += 1
+                body = json.dumps(
+                    {"choices": [{"message": {"content": "live"}}]}
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("X-Provider", "mock")
+                self.send_header("X-Cache", "BYPASS")
+                self.send_header("X-Request-ID", "spoofed")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = int(sock.getsockname()[1])
+        sock.close()
+        self._server = HTTPServer(("127.0.0.1", port), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        self.url = f"http://127.0.0.1:{port}"
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
 
 
 @pytest.mark.parametrize(
@@ -27,7 +85,12 @@ from scripts.benchmark import (
 )
 def test_safety_blocks_non_local_and_invalid_targets(bad_host: str) -> None:
     with pytest.raises(LiveEndpointBlockedError):
-        validate_benchmark_safety(target_host=bad_host, provider_mode="mock", env={})
+        validate_benchmark_safety(
+            target_host=bad_host,
+            provider_mode="mock",
+            env={},
+            require_harness_target=False,
+        )
 
 
 @pytest.mark.parametrize(
@@ -49,6 +112,7 @@ def test_safety_fails_closed_when_live_providers_configured(
             target_host="http://127.0.0.1:8000",
             provider_mode="mock",
             env=env_override,
+            require_harness_target=False,
         )
 
 
@@ -58,7 +122,48 @@ def test_safety_rejects_live_provider_mode_argument() -> None:
             target_host="http://127.0.0.1:8000",
             provider_mode="live",
             env={},
+            require_harness_target=False,
         )
+
+
+def test_unknown_and_live_like_loopback_targets_receive_zero_requests() -> None:
+    """V1-A01: Loopback address, clean env, and self-reported mock headers cannot authorize load."""
+    with _SpyLoopbackServer() as spy:
+        cfg = BenchmarkConfig(
+            scenario=BenchmarkScenario.CACHE_OFF,
+            target_host=spy.url,
+            users=2,
+            spawn_rate=2.0,
+            warmup_s=0.0,
+            duration_s=0.3,
+            provider_mode="mock",
+            target_type="local_mock_harness",
+        )
+        # 1. Refused when no harness-owned target is provided
+        with pytest.raises(LiveEndpointBlockedError):
+            run_benchmark(cfg, target=None, env={})
+
+        # 2. Refused when an arbitrary/unverified object is passed
+        with pytest.raises(LiveEndpointBlockedError):
+            run_benchmark(cfg, target=spy, env={})  # type: ignore[arg-type]
+
+        # 3. Refused when a real harness target's URL does not match config.target_host
+        with LocalMockGatewayServer() as real_mock:
+            with pytest.raises(LiveEndpointBlockedError):
+                run_benchmark(cfg, target=real_mock, env={})
+
+        assert spy.request_count == 0
+
+
+def test_stopped_harness_target_is_refused_before_traffic() -> None:
+    server = LocalMockGatewayServer()
+    cfg = BenchmarkConfig(
+        scenario=BenchmarkScenario.CACHE_OFF,
+        target_host="http://127.0.0.1:8000",
+        target_type="local_mock_harness",
+    )
+    with pytest.raises(LiveEndpointBlockedError):
+        run_benchmark(cfg, target=server, env={})
 
 
 @pytest.mark.parametrize("scenario", list(BenchmarkScenario))
@@ -78,7 +183,8 @@ def test_workload_generator_is_deterministic_for_fixed_seed(
     assert seq_a == seq_b
 
 
-def test_report_metrics_and_secret_redaction() -> None:
+def test_dispatch_attribution_layer_false_hits_false_misses_and_redaction() -> None:
+    """V1-A06: Verify exact dispatch attribution, warmup/unrelated exclusion, and L1/L2 correctness."""
     secret_key = "ag_SUPER_SECRET_BENCH_KEY_9999999999999999999"
     cfg = BenchmarkConfig(
         scenario=BenchmarkScenario.L2_SEMANTIC,
@@ -87,47 +193,196 @@ def test_report_metrics_and_secret_redaction() -> None:
         api_keys=(secret_key,),
         target_type="local_mock_harness",
     )
+    tracker = DispatchTracker()
+    # Warmup dispatch (must be excluded from measured upstream_dispatch_count)
+    tracker.record_dispatch(request_id="req-warmup", provider="mock-primary")
+    # Unrelated external request (must be excluded from both warmup and measured)
+    tracker.record_dispatch(request_id="req-unrelated", provider="mock-primary")
+    # Normal MISS -> 1 dispatch
+    tracker.record_dispatch(request_id="req-miss", provider="mock-primary")
+    # Retry + fallback -> 3 actual dispatches for 1 HTTP request
+    tracker.record_dispatch(request_id="req-retry-fb", provider="mock-primary")
+    tracker.record_dispatch(request_id="req-retry-fb", provider="mock-primary")
+    tracker.record_dispatch(request_id="req-retry-fb", provider="mock-fallback")
+    # Note: 401, 429, HIT-L1, HIT-L2, and breaker skip record ZERO dispatches.
+
     collector = BenchmarkMetricsCollector()
     collector.add(
         BenchmarkSample(
+            request_id="req-warmup",
             label="warmup",
+            case_kind="semantic_positive",
             status_code=200,
             latency_ms=999.0,
             cache_outcome="MISS",
-            provider="mock",
+            provider="mock-primary",
             is_error=False,
             is_warmup=True,
         )
     )
-    samples = [
-        BenchmarkSample("hit_l1", 200, 10.0, "HIT-L1", None, False, False),
-        BenchmarkSample("hit_l2", 200, 20.0, "HIT-L2", None, False, False),
-        BenchmarkSample("miss", 200, 50.0, "MISS", "mock", False, False),
+
+    # Evaluate L1 correct hit, L2 correct hit, L2 false hit, promoted L1 false hit, false miss,
+    # 401 auth reject, 429 rate limit, 503 breaker skip, and retry+fallback success.
+    c_l1, f_l1, m_l1 = evaluate_cache_correctness(
+        status_code=200,
+        cache_outcome="HIT-L1",
+        actual_answer="expected-a",
+        expected_answer="expected-a",
+        expect_cache_hit=True,
+    )
+    c_l2, f_l2, m_l2 = evaluate_cache_correctness(
+        status_code=200,
+        cache_outcome="HIT-L2",
+        actual_answer="expected-b",
+        expected_answer="expected-b",
+        expect_cache_hit=True,
+    )
+    c_bad_l2, f_bad_l2, m_bad_l2 = evaluate_cache_correctness(
+        status_code=200,
+        cache_outcome="HIT-L2",
+        actual_answer="cached-faq-answer",
+        expected_answer=None,
+        forbidden_answers=("cached-faq-answer",),
+        is_negative_semantic_case=True,
+        expect_cache_hit=False,
+    )
+    c_bad_l1, f_bad_l1, m_bad_l1 = evaluate_cache_correctness(
+        status_code=200,
+        cache_outcome="HIT-L1",
+        actual_answer="cached-faq-answer",
+        expected_answer=None,
+        forbidden_answers=("cached-faq-answer",),
+        is_negative_semantic_case=True,
+        expect_cache_hit=False,
+    )
+    c_fm, f_fm, m_fm = evaluate_cache_correctness(
+        status_code=200,
+        cache_outcome="MISS",
+        actual_answer="expected-a",
+        expected_answer="expected-a",
+        expect_cache_hit=True,
+    )
+
+    measured_samples = [
         BenchmarkSample(
-            "neg_miss", 200, 40.0, "BYPASS", "mock", False, False, True, False
+            "req-hit-l1",
+            "l1",
+            "exact_positive",
+            200,
+            10.0,
+            "HIT-L1",
+            None,
+            False,
+            False,
+            False,
+            c_l1,
+            f_l1,
+            m_l1,
         ),
-        BenchmarkSample("rate_429", 429, 5.0, "BYPASS", None, True, False),
+        BenchmarkSample(
+            "req-hit-l2",
+            "l2",
+            "semantic_positive",
+            200,
+            20.0,
+            "HIT-L2",
+            None,
+            False,
+            False,
+            False,
+            c_l2,
+            f_l2,
+            m_l2,
+        ),
+        BenchmarkSample(
+            "req-bad-l2",
+            "neg",
+            "semantic_negative",
+            200,
+            18.0,
+            "HIT-L2",
+            None,
+            True,
+            False,
+            True,
+            c_bad_l2,
+            f_bad_l2,
+            m_bad_l2,
+        ),
+        BenchmarkSample(
+            "req-bad-l1",
+            "neg",
+            "semantic_negative",
+            200,
+            8.0,
+            "HIT-L1",
+            None,
+            True,
+            False,
+            True,
+            c_bad_l1,
+            f_bad_l1,
+            m_bad_l1,
+        ),
+        BenchmarkSample(
+            "req-miss",
+            "fm",
+            "semantic_positive",
+            200,
+            50.0,
+            "MISS",
+            "mock-primary",
+            False,
+            False,
+            False,
+            c_fm,
+            f_fm,
+            m_fm,
+        ),
+        BenchmarkSample(
+            "req-retry-fb",
+            "chaos",
+            "chaos",
+            200,
+            60.0,
+            "BYPASS",
+            "mock-fallback",
+            False,
+            False,
+        ),
+        BenchmarkSample(
+            "req-401", "auth", "auth_invalid", 401, 2.0, "BYPASS", None, True, False
+        ),
+        BenchmarkSample(
+            "req-429", "rl", "rate_limit", 429, 3.0, "BYPASS", None, True, False
+        ),
+        BenchmarkSample(
+            "req-breaker-skip", "skip", "chaos", 503, 4.0, "BYPASS", None, True, False
+        ),
     ]
-    for sample in samples:
+    for sample in measured_samples:
         collector.add(sample)
 
-    report = collector.build_report(config=cfg, measured_duration_s=2.0)
+    report = collector.build_report(
+        config=cfg,
+        measured_duration_s=2.0,
+        dispatch_tracker=tracker,
+    )
     assert report.simulated is True
     assert report.warmup_requests == 1
-    assert report.measured_requests == 5
-    assert report.p50_ms == 20.0
-    assert report.p95_ms == 50.0
-    assert report.p99_ms == 50.0
-    assert report.rps == 2.5
-    assert report.error_count == 1
-    assert report.error_rate == pytest.approx(0.2)
+    assert report.warmup_dispatch_count == 1
+    assert report.measured_requests == 9
+    # Exactly 1 (req-miss) + 3 (req-retry-fb) = 4; 401/429/breaker-skip/hits/warmup/unrelated = 0
+    assert report.upstream_dispatch_count == 4
+    assert report.dispatches_by_provider == {"mock-fallback": 1, "mock-primary": 3}
+    assert report.correct_hit_count == 2
+    assert report.correct_hits_by_layer == {"HIT-L1": 1, "HIT-L2": 1}
+    assert report.false_hit_count == 2
+    assert report.false_hits_by_layer == {"HIT-L1": 1, "HIT-L2": 1}
+    assert report.false_miss_count == 1
+    assert report.negative_case_count == 2
     assert report.rate_limited_count == 1
-    assert report.cache_hit_rate == pytest.approx(0.4)
-    assert report.l1_hit_rate == pytest.approx(0.2)
-    assert report.l2_hit_rate == pytest.approx(0.2)
-    assert report.upstream_call_count == 2
-    assert report.negative_case_count == 1
-    assert report.false_hit_count == 0
+    assert report.status_counts == {"200": 6, "401": 1, "429": 1, "503": 1}
 
     dumped = report.model_dump_json()
     assert secret_key not in dumped
@@ -136,3 +391,33 @@ def test_report_metrics_and_secret_redaction() -> None:
     md = format_markdown_summary(report)
     assert "simulated=True" in md
     assert secret_key not in md
+
+
+def test_missing_measurement_evidence_fails_closed() -> None:
+    cfg = BenchmarkConfig(
+        scenario=BenchmarkScenario.CACHE_OFF,
+        target_host="http://127.0.0.1:8000",
+        target_type="local_mock_harness",
+    )
+    collector = BenchmarkMetricsCollector()
+    collector.add(
+        BenchmarkSample(
+            request_id=None,
+            label="missing_id",
+            case_kind="baseline",
+            status_code=200,
+            latency_ms=5.0,
+            cache_outcome="BYPASS",
+            provider="mock-primary",
+            is_error=False,
+            is_warmup=False,
+        )
+    )
+    with pytest.raises(BenchmarkMeasurementError, match="DispatchTracker"):
+        collector.build_report(
+            config=cfg, measured_duration_s=1.0, dispatch_tracker=None
+        )
+    with pytest.raises(BenchmarkMeasurementError, match="X-Request-ID"):
+        collector.build_report(
+            config=cfg, measured_duration_s=1.0, dispatch_tracker=DispatchTracker()
+        )

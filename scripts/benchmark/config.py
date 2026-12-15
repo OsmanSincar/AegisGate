@@ -37,7 +37,9 @@ class BenchmarkConfig(BaseModel):
         default=("ag_bench_local_mock_tenant_a_00000000000000000000",),
         min_length=1,
     )
-    target_type: Literal["local_mock_harness", "local_gateway"] = "local_gateway"
+    target_type: Literal["local_mock_harness", "integrated_mock_gateway"] = (
+        "integrated_mock_gateway"
+    )
 
     @field_validator("target_host")
     @classmethod

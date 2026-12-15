@@ -78,6 +78,8 @@ class AegisGateBenchmarkUser(HttpUser):
     def on_start(self) -> None:
         config: BenchmarkConfig = getattr(self.environment, "aegis_config")
         self._config = config
+        # Do not let process proxy variables change the verified destination.
+        self.client.trust_env = False
         self._collector: BenchmarkMetricsCollector = getattr(
             self.environment, "aegis_collector"
         )
@@ -96,6 +98,7 @@ class AegisGateBenchmarkUser(HttpUser):
             headers=req.headers,
             name=f"/v1/chat/completions [{req.label}]",
             catch_response=True,
+            allow_redirects=False,
             timeout=12.0,
         ) as response:
             elapsed_ms = (time.monotonic() - start) * 1000.0
@@ -134,7 +137,7 @@ class AegisGateBenchmarkUser(HttpUser):
                     latency_ms=elapsed_ms,
                     cache_outcome=cache_header,
                     provider=provider_header,
-                    is_error=status >= 400 or is_false_hit,
+                    is_error=status != 200 or is_false_hit,
                     is_warmup=is_warmup,
                     is_negative_semantic_case=req.is_negative_semantic_case,
                     is_correct_hit=is_correct_hit,

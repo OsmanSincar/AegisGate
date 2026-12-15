@@ -1,6 +1,5 @@
 import asyncio
 import json
-import socket
 import threading
 import time
 from collections.abc import Iterable
@@ -23,8 +22,8 @@ from scripts.benchmark.instrumentation import CountingMockProvider, DispatchTrac
 from scripts.benchmark.safety import (
     ATTESTATION_PATH,
     HarnessSession,
-    compute_attestation_mac,
     register_harness_session,
+    target_attestation,
     unregister_harness_session,
 )
 from scripts.benchmark.workloads import EXACT_ANSWERS, FAQ_ANSWERS
@@ -266,24 +265,7 @@ class LocalMockGatewayServer:
                     if session is None or len(nonce) < 16:
                         self._send_json(503, {"error": "attestation_unavailable"}, {})
                         return
-                    mac = compute_attestation_mac(
-                        session_secret=session.session_secret,
-                        session_id=session.session_id,
-                        nonce=nonce,
-                        target_type=session.target_type,
-                        provider_mode=session.provider_mode,
-                    )
-                    self._send_json(
-                        200,
-                        {
-                            "session_id": session.session_id,
-                            "target_type": session.target_type,
-                            "provider_mode": session.provider_mode,
-                            "mock_only": True,
-                            "mac": mac,
-                        },
-                        {},
-                    )
+                    self._send_json(200, target_attestation(session, nonce), {})
                     return
                 self._send_json(404, {"error": {"code": "not_found"}}, {})
 
@@ -349,12 +331,8 @@ class LocalMockGatewayServer:
                 self.end_headers()
                 self.wfile.write(encoded)
 
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.bind(("127.0.0.1", 0))
-        port = int(sock.getsockname()[1])
-        sock.close()
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = self._server.server_port
         self._http_thread = threading.Thread(
             target=self._server.serve_forever,
             name="aegis-bench-mock-http",

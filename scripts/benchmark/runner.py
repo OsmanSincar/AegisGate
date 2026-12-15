@@ -20,7 +20,7 @@ from scripts.benchmark.report import (
 )
 from scripts.benchmark.safety import (
     HarnessTargetProtocol,
-    validate_benchmark_safety,
+    validate_no_live_providers,
     verify_harness_target,
 )
 
@@ -38,20 +38,15 @@ def run_benchmark(
     environments before any warmup or measured POST request is sent. Correlates every
     measured X-Request-ID against the verified session's DispatchTracker.
     """
+    validate_no_live_providers(provider_mode=config.provider_mode, env=env)
     session = verify_harness_target(
         target,
         expected_host=config.target_host,
         expected_target_type=config.target_type,
         expected_provider_mode=config.provider_mode,
     )
-    validate_benchmark_safety(
-        target_host=config.target_host,
-        provider_mode=config.provider_mode,
-        env=env,
-        target=target,
-        require_harness_target=True,
-    )
-
+    # The worker uses the immutable server-owned origin that was attested above.
+    config = config.model_copy(update={"target_host": session.url})
     worker_env_subset = dict(os.environ if env is None else env)
     worker_payload = json.dumps(
         {

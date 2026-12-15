@@ -35,3 +35,10 @@ Resolve V1-A01 and V1-A06 in [the audit](../docs/AUDIT_V1.md). Exercise the inte
 - Post-merge verification on `main` (`dc06e69`) — `scripts/ci_check.ps1 -PythonVersion 3.12 -Offline` passed (`196 passed in 108.90s`, `skipped=0`, `failures=0`, `errors=0`), `ruff check app tests infra scripts` (0 violations), `ruff format --check app tests infra scripts` (74 files formatted), `uv lock --check --offline` (78 packages resolved).
 - Blockers — none. Historical raw benchmark results under `docs/results/` were left untouched (regeneration scoped to TASK-018).
 - Next action — Closed (`DONE`); `V1-A01` and `V1-A06` resolved in code, awaiting TASK-018 final revalidation and benchmark regeneration.
+
+### Listener binding follow-up
+
+- Threat model — Protect ordinary parent-launched benchmark runs from sending POSTs to an unrelated or live-configured gateway. The parent harness, its worker launch credentials and the OS loopback socket binding are trusted. The standalone worker is an internal entry point. A caller who controls the host, Python process or worker launch channel can replace the harness and falls outside this boundary.
+- The harness signs its own loopback origin (scheme, host and port) in addition to the session, fresh nonce, target type and mode. HTTP Host cannot choose the origin. The worker loads the attested origin and neither the GET handshake nor workload POSTs can use environment proxies or follow redirects.
+- The real FastAPI harness hands a pre-bound loopback socket to Uvicorn. Both harnesses keep ownership of their listener for the run. The parent verifies the registry-backed session once and sends its frozen origin to the worker for a separate attestation.
+- Regression evidence — A different loopback port relaying the genuine fresh proof received zero POSTs, including when it altered the Host header and edited the listener field. Separate checks cover attestation and workload redirects, environment proxies, arbitrary targets and unverified credentials. All 40 benchmark tests passed before merge, with the real integrated PostgreSQL/pgvector, Redis and ONNX target.

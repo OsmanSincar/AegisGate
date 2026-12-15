@@ -28,8 +28,8 @@ from scripts.benchmark.local_mock_server import DeterministicAnswerMockProvider
 from scripts.benchmark.safety import (
     ATTESTATION_PATH,
     HarnessSession,
-    compute_attestation_mac,
     register_harness_session,
+    target_attestation,
     unregister_harness_session,
 )
 from scripts.benchmark.workloads import (
@@ -54,12 +54,6 @@ def _fingerprint(prompt: str, *, model: str = "chat") -> str:
         request_id="fp",
     )
     return canonical_request_hash(req)
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 class IntegratedMockGatewayServer:
@@ -264,39 +258,46 @@ class IntegratedMockGatewayServer:
                 return JSONResponse(
                     status_code=503, content={"error": "attestation_unavailable"}
                 )
-            mac = compute_attestation_mac(
-                session_secret=session.session_secret,
-                session_id=session.session_id,
-                nonce=nonce,
-                target_type=session.target_type,
-                provider_mode=session.provider_mode,
-            )
             return JSONResponse(
-                status_code=200,
-                content={
-                    "session_id": session.session_id,
-                    "target_type": session.target_type,
-                    "provider_mode": session.provider_mode,
-                    "mock_only": True,
-                    "mac": mac,
-                },
+                status_code=200, content=target_attestation(session, nonce)
             )
 
-        port = _free_port()
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.bind(("127.0.0.1", 0))
+        except OSError:
+            listener.close()
+            raise
+        port = int(listener.getsockname()[1])
         server = uvicorn.Server(
             uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
         )
+
+        def serve() -> None:
+            with listener:
+                run_async(server.serve(sockets=[listener]))
+
         thread = threading.Thread(
-            target=lambda: run_async(server.serve()),
+            target=serve,
             name="aegis-bench-integrated-uvicorn",
             daemon=True,
         )
-        thread.start()
+        try:
+            thread.start()
+        except RuntimeError:
+            listener.close()
+            raise
         url = f"http://127.0.0.1:{port}"
         deadline = time.monotonic() + 25.0
         while time.monotonic() < deadline:
             try:
-                if httpx.get(f"{url}/health/ready", timeout=1.0).status_code == 200:
+                if (
+                    server.started
+                    and httpx.get(
+                        f"{url}/health/ready", timeout=1.0, trust_env=False
+                    ).status_code
+                    == 200
+                ):
                     break
             except Exception:
                 pass

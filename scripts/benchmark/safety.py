@@ -9,7 +9,7 @@ from os import environ
 from typing import Literal, Protocol, runtime_checkable
 from urllib.error import URLError
 from urllib.parse import urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from app.providers.mock import MockProvider
 from scripts.benchmark.instrumentation import CountingMockProvider, DispatchTracker
@@ -99,9 +99,37 @@ def compute_attestation_mac(
     nonce: str,
     target_type: str,
     provider_mode: str,
+    target_url: str,
 ) -> str:
-    message = f"{session_id}:{nonce}:{target_type}:{provider_mode}".encode("ascii")
+    message = json.dumps(
+        [session_id, nonce, target_type, provider_mode, target_url],
+        separators=(",", ":"),
+    ).encode("ascii")
     return hmac.new(session_secret.encode("ascii"), message, hashlib.sha256).hexdigest()
+
+
+def target_attestation(session: HarnessSession, nonce: str) -> dict[str, object]:
+    """Sign the server-owned listener URL. Request headers cannot select the URL."""
+    return {
+        "session_id": session.session_id,
+        "target_type": session.target_type,
+        "provider_mode": session.provider_mode,
+        "target_url": session.url,
+        "mock_only": True,
+        "mac": compute_attestation_mac(
+            session_secret=session.session_secret,
+            session_id=session.session_id,
+            nonce=nonce,
+            target_type=session.target_type,
+            provider_mode=session.provider_mode,
+            target_url=session.url,
+        ),
+    }
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _validate_providers(
@@ -191,7 +219,18 @@ def validate_local_target_host(target_host: str) -> str:
         raise LiveEndpointBlockedError(
             "Benchmark target_host must not embed credentials"
         )
-    return cleaned.rstrip("/")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.params:
+        raise LiveEndpointBlockedError(
+            "Benchmark target_host must be a loopback origin"
+        )
+    try:
+        port = parsed.port
+    except ValueError:
+        raise LiveEndpointBlockedError("Invalid benchmark target port") from None
+    if port == 0:
+        raise LiveEndpointBlockedError("Invalid benchmark target port")
+    authority = f"[{hostname}]" if ":" in hostname else hostname
+    return f"http://{authority}:{80 if port is None else port}"
 
 
 def validate_no_live_providers(
@@ -235,7 +274,7 @@ def verify_target_attestation(
     expected_target_type: str,
     expected_provider_mode: str,
     timeout_s: float = 3.0,
-) -> None:
+) -> str:
     """Perform a cryptographic challenge-response GET handshake before any POST load."""
     normalized_host = validate_local_target_host(target_host)
     if (
@@ -252,7 +291,9 @@ def verify_target_attestation(
     attest_url = f"{normalized_host}{ATTESTATION_PATH}?{query}"
     req = Request(attest_url, method="GET")
     try:
-        with urlopen(req, timeout=timeout_s) as resp:
+        # Keep verification on the same direct origin as the workload.
+        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        with opener.open(req, timeout=timeout_s) as resp:
             if int(resp.status) != 200:
                 raise LiveEndpointBlockedError(
                     f"Target failed harness attestation with HTTP {resp.status}"
@@ -282,6 +323,8 @@ def verify_target_attestation(
         raise LiveEndpointBlockedError("Target attestation target_type mismatch")
     if payload.get("provider_mode") != expected_provider_mode:
         raise LiveEndpointBlockedError("Target attestation provider_mode mismatch")
+    if payload.get("target_url") != normalized_host:
+        raise LiveEndpointBlockedError("Target attestation listener URL mismatch")
     actual_mac = payload.get("mac")
     expected_mac = compute_attestation_mac(
         session_secret=session_secret,
@@ -289,6 +332,7 @@ def verify_target_attestation(
         nonce=nonce,
         target_type=expected_target_type,
         provider_mode=expected_provider_mode,
+        target_url=normalized_host,
     )
     if not isinstance(actual_mac, str) or not hmac.compare_digest(
         actual_mac, expected_mac
@@ -296,6 +340,7 @@ def verify_target_attestation(
         raise LiveEndpointBlockedError(
             "Target failed cryptographic harness attestation MAC check"
         )
+    return normalized_host
 
 
 def verify_harness_target(

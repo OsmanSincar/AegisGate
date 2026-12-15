@@ -28,7 +28,7 @@ def main() -> int:
     raw = sys.stdin.read()
     if not raw.strip():
         raise LiveEndpointBlockedError(
-            "Worker requires signed harness payload on stdin"
+            "Worker requires harness session credentials on stdin"
         )
     payload = json.loads(raw)
     session_id = payload.get("session_id", "")
@@ -53,7 +53,7 @@ def main() -> int:
 
     # Cryptographically prove the listening loopback server owns this active mock
     # harness session BEFORE spawning any Locust users or sending any POST traffic.
-    verify_target_attestation(
+    attested_host = verify_target_attestation(
         target_host=normalized_host,
         session_id=session_id,
         session_secret=session_secret,
@@ -64,7 +64,7 @@ def main() -> int:
     collector = BenchmarkMetricsCollector()
     environment = Environment(
         user_classes=[AegisGateBenchmarkUser],
-        host=normalized_host,
+        host=attested_host,
     )
     environment.aegis_config = config  # type: ignore[attr-defined]
     environment.aegis_collector = collector  # type: ignore[attr-defined]

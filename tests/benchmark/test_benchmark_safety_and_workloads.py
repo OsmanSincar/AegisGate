@@ -1,7 +1,10 @@
 import json
-import socket
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
 
 import pytest
 
@@ -20,13 +23,25 @@ from scripts.benchmark import (
     run_benchmark,
     validate_benchmark_safety,
 )
+from scripts.benchmark.safety import ATTESTATION_PATH, verify_harness_target
 
 
 class _SpyLoopbackServer:
     """Loopback server that mimics a live gateway self-reporting mock headers."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        attest_to: str | None = None,
+        redirect_attestation: bool = False,
+        rewrite_listener_url: bool = False,
+    ) -> None:
         self.request_count = 0
+        self.get_count = 0
+        self.forwarded_attestations = 0
+        self._attest_to = attest_to
+        self._redirect_attestation = redirect_attestation
+        self._rewrite_listener_url = rewrite_listener_url
         self._server: HTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.url = ""
@@ -37,6 +52,32 @@ class _SpyLoopbackServer:
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: object) -> None:  # noqa: A002
                 return
+
+            def do_GET(self) -> None:
+                outer.get_count += 1
+                if outer._attest_to is None or not self.path.startswith(
+                    ATTESTATION_PATH
+                ):
+                    self.send_error(404)
+                    return
+                url = outer._attest_to + self.path
+                if outer._redirect_attestation:
+                    self.send_response(307)
+                    self.send_header("Location", url)
+                    self.end_headers()
+                    return
+                opener = build_opener(ProxyHandler({}))
+                request = Request(url, headers={"Host": urlsplit(outer.url).netloc})
+                with opener.open(request, timeout=2) as response:
+                    payload = json.load(response)
+                outer.forwarded_attestations += 1
+                if outer._rewrite_listener_url:
+                    payload["target_url"] = outer.url
+                body = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
             def do_POST(self) -> None:
                 outer.request_count += 1
@@ -52,11 +93,8 @@ class _SpyLoopbackServer:
                 self.end_headers()
                 self.wfile.write(body)
 
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.bind(("127.0.0.1", 0))
-        port = int(sock.getsockname()[1])
-        sock.close()
-        self._server = HTTPServer(("127.0.0.1", port), Handler)
+        self._server = HTTPServer(("127.0.0.1", 0), Handler)
+        port = self._server.server_port
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
         self.url = f"http://127.0.0.1:{port}"
@@ -490,9 +528,6 @@ def test_locust_worker_with_unverified_token_sends_zero_posts_to_independent_ser
     None
 ):
     """V1-A01 regression: direct worker invocation with unverified token must send 0 POSTs."""
-    import subprocess
-    import sys
-
     with _SpyLoopbackServer() as spy:
         cfg = BenchmarkConfig(
             scenario=BenchmarkScenario.CACHE_OFF,
@@ -608,3 +643,103 @@ def test_run_managed_benchmark_owns_mock_lifecycle_and_succeeds() -> None:
     assert report.measured_requests > 0
     assert report.upstream_dispatch_count == report.measured_requests
     assert report.error_count == 0
+
+
+@pytest.mark.parametrize(
+    ("rewrite_listener_url", "redirect_attestation"),
+    [(False, False), (True, False), (False, True)],
+    ids=["relay", "relay-rewrites-url", "redirect"],
+)
+def test_worker_does_not_send_posts_to_attestation_relay(
+    rewrite_listener_url: bool, redirect_attestation: bool
+) -> None:
+    with (
+        LocalMockGatewayServer() as mock,
+        _SpyLoopbackServer(
+            attest_to=mock.url,
+            rewrite_listener_url=rewrite_listener_url,
+            redirect_attestation=redirect_attestation,
+        ) as relay,
+    ):
+        session = verify_harness_target(mock)
+        config = BenchmarkConfig(
+            target_host=relay.url,
+            target_type=session.target_type,
+            users=1,
+            spawn_rate=1,
+            warmup_s=0,
+            duration_s=0.3,
+        )
+        worker = subprocess.run(
+            [sys.executable, "-m", "scripts.benchmark._locust_worker"],
+            input=json.dumps(
+                {
+                    "config": config.model_dump(mode="json"),
+                    "session_id": session.session_id,
+                    "session_secret": session.session_secret,
+                    "env": {},
+                }
+            ),
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        assert worker.returncode != 0
+        expected_error = (
+            "Target failed harness attestation"
+            if redirect_attestation
+            else "MAC check"
+            if rewrite_listener_url
+            else "listener URL mismatch"
+        )
+        assert expected_error in worker.stderr
+        assert relay.get_count == 1
+        assert relay.forwarded_attestations == (0 if redirect_attestation else 1)
+        assert relay.request_count == 0
+        assert mock.dispatch_tracker.total_dispatches() == 0
+
+
+def test_attestation_and_load_ignore_environment_proxies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with LocalMockGatewayServer() as mock, _SpyLoopbackServer() as proxy:
+        for variable in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            monkeypatch.setenv(variable, proxy.url)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        config = BenchmarkConfig(
+            target_host=mock.url,
+            target_type=mock.target_type,
+            users=1,
+            spawn_rate=1,
+            warmup_s=0,
+            duration_s=0.35,
+        )
+        report = run_benchmark(config, target=mock, env={})
+        assert report.measured_requests > 0
+        assert report.upstream_dispatch_count == report.measured_requests
+        assert proxy.get_count == proxy.request_count == 0
+
+
+def test_worker_does_not_follow_chat_post_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with LocalMockGatewayServer() as mock, _SpyLoopbackServer() as unrelated:
+
+        def redirect(**kwargs):
+            return 307, {}, {"Location": unrelated.url + "/v1/chat/completions"}
+
+        monkeypatch.setattr(mock, "_handle_completion", redirect)
+        config = BenchmarkConfig(
+            target_host=mock.url,
+            target_type=mock.target_type,
+            users=1,
+            spawn_rate=1,
+            warmup_s=0,
+            duration_s=0.35,
+        )
+        report = run_benchmark(config, target=mock, env={})
+        assert report.measured_requests > 0
+        assert report.error_count == report.measured_requests
+        assert report.upstream_dispatch_count == 0
+        assert unrelated.get_count == unrelated.request_count == 0

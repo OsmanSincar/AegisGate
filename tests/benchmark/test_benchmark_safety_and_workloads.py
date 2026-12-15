@@ -421,3 +421,190 @@ def test_missing_measurement_evidence_fails_closed() -> None:
         collector.build_report(
             config=cfg, measured_duration_s=1.0, dispatch_tracker=DispatchTracker()
         )
+
+    # Measured non-cache 200 response with zero recorded dispatches must fail closed.
+    unattributed = BenchmarkMetricsCollector()
+    unattributed.add(
+        BenchmarkSample(
+            request_id="req-unattributed-200",
+            label="baseline",
+            case_kind="baseline",
+            status_code=200,
+            latency_ms=4.0,
+            cache_outcome="BYPASS",
+            provider="mock-primary",
+            is_error=False,
+            is_warmup=False,
+        )
+    )
+    with pytest.raises(BenchmarkMeasurementError, match="zero recorded mock provider"):
+        unattributed.build_report(
+            config=cfg, measured_duration_s=1.0, dispatch_tracker=DispatchTracker()
+        )
+
+
+def test_forged_target_object_sends_zero_posts_to_independent_loopback_server() -> None:
+    """V1-A01 regression: duck-typed fake target with all expected attributes must send 0 POSTs."""
+    from app.providers import MockProvider, MockStep
+    from scripts.benchmark.instrumentation import CountingMockProvider
+
+    with _SpyLoopbackServer() as spy:
+        tracker = DispatchTracker()
+        providers = (
+            CountingMockProvider(
+                MockProvider([MockStep(text="fake")], name="mock-primary"), tracker
+            ),
+            CountingMockProvider(
+                MockProvider([MockStep(text="fake")], name="mock-fallback"), tracker
+            ),
+        )
+
+        class _ForgedHarnessTarget:
+            url = spy.url
+            target_type = "local_mock_harness"
+            provider_mode = "mock"
+            dispatch_tracker = tracker
+            harness_token = "a" * 64
+            is_running = True
+
+        forged = _ForgedHarnessTarget()
+        forged.providers = providers  # type: ignore[attr-defined]
+
+        cfg = BenchmarkConfig(
+            scenario=BenchmarkScenario.CACHE_OFF,
+            target_host=spy.url,
+            users=2,
+            spawn_rate=2.0,
+            warmup_s=0.0,
+            duration_s=0.3,
+            provider_mode="mock",
+            target_type="local_mock_harness",
+        )
+        with pytest.raises(LiveEndpointBlockedError):
+            run_benchmark(cfg, target=forged, env={})  # type: ignore[arg-type]
+
+        assert spy.request_count == 0
+
+
+def test_locust_worker_with_unverified_token_sends_zero_posts_to_independent_server() -> (
+    None
+):
+    """V1-A01 regression: direct worker invocation with unverified token must send 0 POSTs."""
+    import subprocess
+    import sys
+
+    with _SpyLoopbackServer() as spy:
+        cfg = BenchmarkConfig(
+            scenario=BenchmarkScenario.CACHE_OFF,
+            target_host=spy.url,
+            users=2,
+            spawn_rate=2.0,
+            warmup_s=0.0,
+            duration_s=0.3,
+            provider_mode="mock",
+            target_type="local_mock_harness",
+        )
+        # 1. Forged session_id + session_secret against independent loopback server
+        payload = json.dumps(
+            {
+                "session_id": "a" * 32,
+                "session_secret": "b" * 64,
+                "config": cfg.model_dump(mode="json"),
+                "env": {},
+            }
+        )
+        proc = subprocess.run(
+            [sys.executable, "-m", "scripts.benchmark._locust_worker"],
+            input=payload,
+            text=True,
+            capture_output=True,
+            timeout=15.0,
+            check=False,
+        )
+        assert proc.returncode != 0
+        assert "LiveEndpointBlockedError" in proc.stderr
+
+        # 2. Legacy harness_token-only payload
+        legacy_payload = json.dumps(
+            {
+                "harness_token": "c" * 64,
+                "config": cfg.model_dump(mode="json"),
+                "env": {},
+            }
+        )
+        proc_legacy = subprocess.run(
+            [sys.executable, "-m", "scripts.benchmark._locust_worker"],
+            input=legacy_payload,
+            text=True,
+            capture_output=True,
+            timeout=15.0,
+            check=False,
+        )
+        assert proc_legacy.returncode != 0
+        assert spy.request_count == 0
+
+
+def test_stale_or_revoked_harness_session_sends_zero_posts() -> None:
+    """V1-A01 regression: stopped/stale harness server or mismatched provider_mode sends 0 POSTs."""
+    server = LocalMockGatewayServer(provider_mode="mock", primary_delay_ms=1.0)
+    url = server.start()
+    server.stop()
+
+    cfg = BenchmarkConfig(
+        scenario=BenchmarkScenario.CACHE_OFF,
+        target_host=url,
+        users=2,
+        spawn_rate=2.0,
+        warmup_s=0.0,
+        duration_s=0.2,
+        provider_mode="mock",
+        target_type="local_mock_harness",
+    )
+    with pytest.raises(LiveEndpointBlockedError):
+        run_benchmark(cfg, target=server, env={})
+
+    # Provider mode mismatch between harness server and config is also rejected.
+    with LocalMockGatewayServer(provider_mode="mock", primary_delay_ms=1.0) as active:
+        mismatched = BenchmarkConfig(
+            scenario=BenchmarkScenario.CHAOS_FALLBACK,
+            target_host=active.url,
+            provider_mode="chaos",
+            target_type="local_mock_harness",
+        )
+        with pytest.raises(LiveEndpointBlockedError):
+            run_benchmark(mismatched, target=active, env={})
+        assert active.dispatch_tracker.total_dispatches() == 0
+
+
+def test_counting_mock_provider_rejects_non_mock_inner_provider() -> None:
+    from scripts.benchmark.instrumentation import CountingMockProvider
+
+    class _NonMockProvider:
+        name = "gemini"
+
+        async def generate(self, request: object, *, timeout_s: float) -> object:
+            raise AssertionError("must never be called")
+
+    with pytest.raises(TypeError, match="MockProvider"):
+        CountingMockProvider(_NonMockProvider(), DispatchTracker())  # type: ignore[arg-type]
+
+
+def test_run_managed_benchmark_owns_mock_lifecycle_and_succeeds() -> None:
+    from scripts.benchmark import run_managed_benchmark
+
+    report = run_managed_benchmark(
+        scenario=BenchmarkScenario.CACHE_OFF,
+        seed=42,
+        users=2,
+        spawn_rate=2.0,
+        warmup_s=0.1,
+        duration_s=0.35,
+        provider_mode="mock",
+        primary_delay_ms=1.0,
+        env={},
+    )
+    assert report.simulated is True
+    assert report.target_type == "local_mock_harness"
+    assert report.measured_requests > 0
+    assert report.upstream_dispatch_count == report.measured_requests
+    assert report.error_count == 0

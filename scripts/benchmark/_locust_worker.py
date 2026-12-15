@@ -2,6 +2,8 @@
 
 Running Locust in a short-lived worker process keeps gevent.monkey.patch_all()
 strictly isolated from the parent harness process (uvicorn / psycopg / asyncio / pytest).
+Before spawning any Locust users or sending any POST traffic, the worker performs a
+cryptographic HMAC challenge-response attestation against the target server.
 """
 
 import json
@@ -18,6 +20,7 @@ from scripts.benchmark.report import BenchmarkMetricsCollector
 from scripts.benchmark.safety import (
     LiveEndpointBlockedError,
     validate_benchmark_safety,
+    verify_target_attestation,
 )
 
 
@@ -28,10 +31,16 @@ def main() -> int:
             "Worker requires signed harness payload on stdin"
         )
     payload = json.loads(raw)
-    token = payload.get("harness_token", "")
-    if not isinstance(token, str) or len(token) < 32:
+    session_id = payload.get("session_id", "")
+    session_secret = payload.get("session_secret", "")
+    if (
+        not isinstance(session_id, str)
+        or len(session_id) < 32
+        or not isinstance(session_secret, str)
+        or len(session_secret) < 64
+    ):
         raise LiveEndpointBlockedError(
-            "Worker refused startup: missing harness ownership token"
+            "Worker refused startup: missing harness session attestation credentials"
         )
 
     config = BenchmarkConfig.model_validate(payload["config"])
@@ -40,6 +49,16 @@ def main() -> int:
         provider_mode=config.provider_mode,
         env=payload.get("env", {}),
         require_harness_target=False,
+    )
+
+    # Cryptographically prove the listening loopback server owns this active mock
+    # harness session BEFORE spawning any Locust users or sending any POST traffic.
+    verify_target_attestation(
+        target_host=normalized_host,
+        session_id=session_id,
+        session_secret=session_secret,
+        expected_target_type=config.target_type,
+        expected_provider_mode=config.provider_mode,
     )
 
     collector = BenchmarkMetricsCollector()

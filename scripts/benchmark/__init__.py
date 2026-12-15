@@ -22,14 +22,17 @@ from scripts.benchmark.report import (
     format_markdown_summary,
     write_report_json,
 )
-from scripts.benchmark.runner import run_benchmark
+from scripts.benchmark.runner import run_benchmark, run_managed_benchmark
 from scripts.benchmark.safety import (
+    ATTESTATION_PATH,
+    HarnessSession,
     HarnessTargetProtocol,
     LiveEndpointBlockedError,
     validate_benchmark_safety,
     validate_local_target_host,
     validate_no_live_providers,
     verify_harness_target,
+    verify_target_attestation,
 )
 from scripts.benchmark.workloads import (
     EXACT_ANSWERS,
@@ -39,6 +42,7 @@ from scripts.benchmark.workloads import (
 )
 
 __all__ = [
+    "ATTESTATION_PATH",
     "BenchmarkConfig",
     "BenchmarkMeasurementError",
     "BenchmarkMetricsCollector",
@@ -52,6 +56,7 @@ __all__ = [
     "EXACT_ANSWERS",
     "EnvironmentMetadata",
     "FAQ_ANSWERS",
+    "HarnessSession",
     "HarnessTargetProtocol",
     "IntegratedMockGatewayServer",
     "LiveEndpointBlockedError",
@@ -62,9 +67,11 @@ __all__ = [
     "evaluate_cache_correctness",
     "format_markdown_summary",
     "run_benchmark",
+    "run_managed_benchmark",
     "validate_benchmark_safety",
     "validate_local_target_host",
     "validate_no_live_providers",
     "verify_harness_target",
+    "verify_target_attestation",
     "write_report_json",
 ]

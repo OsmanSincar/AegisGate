@@ -2,7 +2,8 @@ import threading
 from collections import Counter
 from dataclasses import dataclass
 
-from app.providers.base import BaseProvider, ProviderRequest, ProviderResponse
+from app.providers.base import ProviderRequest, ProviderResponse
+from app.providers.mock import MockProvider
 
 
 class BenchmarkMeasurementError(RuntimeError):
@@ -49,6 +50,12 @@ class DispatchTracker:
                     by_provider[event.provider] += 1
             return total, dict(sorted(by_provider.items()))
 
+    def count_for_request_id(self, request_id: str) -> int:
+        if not request_id:
+            return 0
+        with self._lock:
+            return sum(1 for event in self._events if event.request_id == request_id)
+
     def reset(self) -> None:
         with self._lock:
             self._events.clear()
@@ -57,10 +64,18 @@ class DispatchTracker:
 class CountingMockProvider:
     """Wraps a deterministic MockProvider to count every actual dispatch at provider entry."""
 
-    def __init__(self, inner: BaseProvider, tracker: DispatchTracker) -> None:
+    def __init__(self, inner: MockProvider, tracker: DispatchTracker) -> None:
+        if not isinstance(inner, MockProvider):
+            raise TypeError(
+                "CountingMockProvider may only wrap a deterministic MockProvider"
+            )
         self._inner = inner
         self._tracker = tracker
         self.name = inner.name
+
+    @property
+    def inner(self) -> MockProvider:
+        return self._inner
 
     @property
     def tracker(self) -> DispatchTracker:

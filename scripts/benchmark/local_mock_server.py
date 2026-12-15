@@ -1,12 +1,12 @@
 import asyncio
 import json
-import secrets
 import socket
 import threading
 import time
 from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Literal
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from app.providers import (
@@ -20,6 +20,13 @@ from app.providers import (
 )
 from app.resilience import Router, RoutingError
 from scripts.benchmark.instrumentation import CountingMockProvider, DispatchTracker
+from scripts.benchmark.safety import (
+    ATTESTATION_PATH,
+    HarnessSession,
+    compute_attestation_mac,
+    register_harness_session,
+    unregister_harness_session,
+)
 from scripts.benchmark.workloads import EXACT_ANSWERS, FAQ_ANSWERS
 
 # Curated FAQ mapping used ONLY by the local mock smoke harness (NOT real ONNX/pgvector L2).
@@ -102,8 +109,9 @@ class LocalMockGatewayServer:
         self._rate_limit_quota = rate_limit_quota
         self._valid_api_keys = valid_api_keys
         self._inject_false_semantic_hit = inject_false_semantic_hit_for_negative
+        self._provider_mode = provider_mode.strip().lower()
         self._dispatch_tracker = DispatchTracker()
-        self._harness_token = secrets.token_hex(32)
+        self._session: HarnessSession | None = None
         self._router, self._providers = self._build_router(
             provider_mode=provider_mode,
             primary_delay_ms=primary_delay_ms,
@@ -134,6 +142,10 @@ class LocalMockGatewayServer:
         return "local_mock_harness"
 
     @property
+    def provider_mode(self) -> str:
+        return self._provider_mode
+
+    @property
     def dispatch_tracker(self) -> DispatchTracker:
         return self._dispatch_tracker
 
@@ -143,11 +155,13 @@ class LocalMockGatewayServer:
 
     @property
     def harness_token(self) -> str:
-        return self._harness_token
+        return self._session.session_id if self._session is not None else ""
 
     @property
     def is_running(self) -> bool:
-        return self._server is not None and bool(self._url)
+        return (
+            self._server is not None and bool(self._url) and self._session is not None
+        )
 
     def _build_router(
         self,
@@ -242,8 +256,34 @@ class LocalMockGatewayServer:
                 return
 
             def do_GET(self) -> None:
-                if self.path == "/health/live":
+                parsed = urlsplit(self.path)
+                if parsed.path == "/health/live":
                     self._send_json(200, {"status": "ok"}, {})
+                    return
+                if parsed.path == ATTESTATION_PATH:
+                    session = outer._session
+                    nonce = parse_qs(parsed.query).get("nonce", [""])[0]
+                    if session is None or len(nonce) < 16:
+                        self._send_json(503, {"error": "attestation_unavailable"}, {})
+                        return
+                    mac = compute_attestation_mac(
+                        session_secret=session.session_secret,
+                        session_id=session.session_id,
+                        nonce=nonce,
+                        target_type=session.target_type,
+                        provider_mode=session.provider_mode,
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "session_id": session.session_id,
+                            "target_type": session.target_type,
+                            "provider_mode": session.provider_mode,
+                            "mock_only": True,
+                            "mac": mac,
+                        },
+                        {},
+                    )
                     return
                 self._send_json(404, {"error": {"code": "not_found"}}, {})
 
@@ -322,9 +362,20 @@ class LocalMockGatewayServer:
         )
         self._http_thread.start()
         self._url = f"http://127.0.0.1:{port}"
+        self._session = register_harness_session(
+            self,
+            url=self._url,
+            target_type=self.target_type,
+            provider_mode=self._provider_mode,
+            dispatch_tracker=self._dispatch_tracker,
+            providers=self._providers,
+        )
         return self._url
 
     def stop(self) -> None:
+        if self._session is not None:
+            unregister_harness_session(self._session.session_id)
+            self._session = None
         if self._server is not None:
             self._server.shutdown()
             self._server.server_close()

@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import uvicorn
+from fastapi.responses import JSONResponse
 
 from app.api.settings import GatewaySettings
 from app.cache.embedding import DEFAULT_MODEL_DIR
@@ -24,6 +25,13 @@ from app.providers import (
 from app.storage import StorageConfig, run_async, storage_lifespan
 from scripts.benchmark.instrumentation import CountingMockProvider, DispatchTracker
 from scripts.benchmark.local_mock_server import DeterministicAnswerMockProvider
+from scripts.benchmark.safety import (
+    ATTESTATION_PATH,
+    HarnessSession,
+    compute_attestation_mac,
+    register_harness_session,
+    unregister_harness_session,
+)
 from scripts.benchmark.workloads import (
     _EXACT_PROMPTS,
     _FAQ_PARAPHRASES,
@@ -96,7 +104,7 @@ class IntegratedMockGatewayServer:
         )
 
         self._dispatch_tracker = DispatchTracker()
-        self._harness_token = secrets.token_hex(32)
+        self._session: HarnessSession | None = None
         self._providers = self._build_providers()
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
@@ -125,6 +133,10 @@ class IntegratedMockGatewayServer:
         return "integrated_mock_gateway"
 
     @property
+    def provider_mode(self) -> str:
+        return self._provider_mode.strip().lower()
+
+    @property
     def dispatch_tracker(self) -> DispatchTracker:
         return self._dispatch_tracker
 
@@ -134,11 +146,13 @@ class IntegratedMockGatewayServer:
 
     @property
     def harness_token(self) -> str:
-        return self._harness_token
+        return self._session.session_id if self._session is not None else ""
 
     @property
     def is_running(self) -> bool:
-        return self._server is not None and bool(self._url)
+        return (
+            self._server is not None and bool(self._url) and self._session is not None
+        )
 
     def _build_providers(
         self,
@@ -242,6 +256,32 @@ class IntegratedMockGatewayServer:
             storage_config=self._storage_config,
             providers=self._providers,
         )
+
+        @app.get(ATTESTATION_PATH, include_in_schema=False)
+        async def _attest(nonce: str = "") -> JSONResponse:
+            session = self._session
+            if session is None or len(nonce) < 16:
+                return JSONResponse(
+                    status_code=503, content={"error": "attestation_unavailable"}
+                )
+            mac = compute_attestation_mac(
+                session_secret=session.session_secret,
+                session_id=session.session_id,
+                nonce=nonce,
+                target_type=session.target_type,
+                provider_mode=session.provider_mode,
+            )
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "session_id": session.session_id,
+                    "target_type": session.target_type,
+                    "provider_mode": session.provider_mode,
+                    "mock_only": True,
+                    "mac": mac,
+                },
+            )
+
         port = _free_port()
         server = uvicorn.Server(
             uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
@@ -269,9 +309,20 @@ class IntegratedMockGatewayServer:
         self._server = server
         self._thread = thread
         self._url = url
+        self._session = register_harness_session(
+            self,
+            url=self._url,
+            target_type=self.target_type,
+            provider_mode=self._provider_mode,
+            dispatch_tracker=self._dispatch_tracker,
+            providers=self._providers,
+        )
         return self._url
 
     def stop(self) -> None:
+        if self._session is not None:
+            unregister_harness_session(self._session.session_id)
+            self._session = None
         if self._server is not None:
             self._server.should_exit = True
         if self._thread is not None:

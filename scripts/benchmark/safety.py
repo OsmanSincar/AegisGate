@@ -1,8 +1,17 @@
+import hashlib
+import hmac
+import json
+import secrets
+import threading
 from collections.abc import Mapping
+from dataclasses import dataclass
 from os import environ
 from typing import Literal, Protocol, runtime_checkable
-from urllib.parse import urlparse
+from urllib.error import URLError
+from urllib.parse import urlencode, urlparse
+from urllib.request import Request, urlopen
 
+from app.providers.mock import MockProvider
 from scripts.benchmark.instrumentation import CountingMockProvider, DispatchTracker
 
 _ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -23,6 +32,14 @@ _FORBIDDEN_LIVE_FLAGS = (
 
 _ALLOWED_PROVIDER_MODES = frozenset({"mock", "chaos"})
 _ALLOWED_TARGET_TYPES = frozenset({"local_mock_harness", "integrated_mock_gateway"})
+_TRUSTED_HARNESS_TYPES = frozenset(
+    {
+        ("scripts.benchmark.local_mock_server", "LocalMockGatewayServer"),
+        ("scripts.benchmark.integrated_gateway", "IntegratedMockGatewayServer"),
+    }
+)
+
+ATTESTATION_PATH = "/__aegis_benchmark_attest__"
 
 
 class LiveEndpointBlockedError(RuntimeError):
@@ -42,6 +59,9 @@ class HarnessTargetProtocol(Protocol):
     ) -> Literal["local_mock_harness", "integrated_mock_gateway"]: ...
 
     @property
+    def provider_mode(self) -> str: ...
+
+    @property
     def dispatch_tracker(self) -> DispatchTracker: ...
 
     @property
@@ -52,6 +72,104 @@ class HarnessTargetProtocol(Protocol):
 
     @property
     def is_running(self) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class HarnessSession:
+    """Registry-owned proof of an active, isolated mock benchmark server."""
+
+    session_id: str
+    session_secret: str
+    target: object
+    url: str
+    target_type: Literal["local_mock_harness", "integrated_mock_gateway"]
+    provider_mode: str
+    dispatch_tracker: DispatchTracker
+    providers: tuple[CountingMockProvider, CountingMockProvider]
+
+
+_REGISTRY_LOCK = threading.Lock()
+_ACTIVE_HARNESS_SESSIONS: dict[str, HarnessSession] = {}
+
+
+def compute_attestation_mac(
+    *,
+    session_secret: str,
+    session_id: str,
+    nonce: str,
+    target_type: str,
+    provider_mode: str,
+) -> str:
+    message = f"{session_id}:{nonce}:{target_type}:{provider_mode}".encode("ascii")
+    return hmac.new(session_secret.encode("ascii"), message, hashlib.sha256).hexdigest()
+
+
+def _validate_providers(
+    providers: tuple[CountingMockProvider, CountingMockProvider],
+    tracker: DispatchTracker,
+) -> None:
+    if len(providers) != 2 or not all(
+        isinstance(p, CountingMockProvider)
+        and isinstance(p.inner, MockProvider)
+        and p.tracker is tracker
+        for p in providers
+    ):
+        raise LiveEndpointBlockedError(
+            "Refusing benchmark startup: target providers are not verified CountingMockProvider(MockProvider) instances bound to the harness tracker"
+        )
+
+
+def register_harness_session(
+    target: object,
+    *,
+    url: str,
+    target_type: Literal["local_mock_harness", "integrated_mock_gateway"],
+    provider_mode: str,
+    dispatch_tracker: DispatchTracker,
+    providers: tuple[CountingMockProvider, CountingMockProvider],
+) -> HarnessSession:
+    """Register a concrete harness-owned mock server in the process-local active session table."""
+    target_cls = type(target)
+    if (target_cls.__module__, target_cls.__name__) not in _TRUSTED_HARNESS_TYPES:
+        raise LiveEndpointBlockedError(
+            "Refusing to register untrusted benchmark target class"
+        )
+    normalized_url = validate_local_target_host(url)
+    normalized_mode = provider_mode.strip().lower()
+    if normalized_mode not in _ALLOWED_PROVIDER_MODES:
+        raise LiveEndpointBlockedError(
+            f"Refusing unsupported benchmark provider_mode: {provider_mode!r}"
+        )
+    if target_type not in _ALLOWED_TARGET_TYPES:
+        raise LiveEndpointBlockedError(
+            f"Refusing unsupported benchmark target_type: {target_type!r}"
+        )
+    if not isinstance(dispatch_tracker, DispatchTracker):
+        raise LiveEndpointBlockedError(
+            "Refusing benchmark registration without a DispatchTracker"
+        )
+    _validate_providers(providers, dispatch_tracker)
+
+    session = HarnessSession(
+        session_id=secrets.token_hex(16),
+        session_secret=secrets.token_hex(32),
+        target=target,
+        url=normalized_url,
+        target_type=target_type,
+        provider_mode=normalized_mode,
+        dispatch_tracker=dispatch_tracker,
+        providers=providers,
+    )
+    with _REGISTRY_LOCK:
+        _ACTIVE_HARNESS_SESSIONS[session.session_id] = session
+    return session
+
+
+def unregister_harness_session(session_id: str | None) -> None:
+    if not session_id:
+        return
+    with _REGISTRY_LOCK:
+        _ACTIVE_HARNESS_SESSIONS.pop(session_id, None)
 
 
 def validate_local_target_host(target_host: str) -> str:
@@ -109,57 +227,148 @@ def validate_no_live_providers(
             )
 
 
+def verify_target_attestation(
+    *,
+    target_host: str,
+    session_id: str,
+    session_secret: str,
+    expected_target_type: str,
+    expected_provider_mode: str,
+    timeout_s: float = 3.0,
+) -> None:
+    """Perform a cryptographic challenge-response GET handshake before any POST load."""
+    normalized_host = validate_local_target_host(target_host)
+    if (
+        not session_id
+        or len(session_id) < 32
+        or not session_secret
+        or len(session_secret) < 64
+    ):
+        raise LiveEndpointBlockedError(
+            "Refusing benchmark traffic: missing or invalid harness session credentials"
+        )
+    nonce = secrets.token_hex(16)
+    query = urlencode({"nonce": nonce})
+    attest_url = f"{normalized_host}{ATTESTATION_PATH}?{query}"
+    req = Request(attest_url, method="GET")
+    try:
+        with urlopen(req, timeout=timeout_s) as resp:
+            if int(resp.status) != 200:
+                raise LiveEndpointBlockedError(
+                    f"Target failed harness attestation with HTTP {resp.status}"
+                )
+            raw = resp.read().decode("utf-8")
+    except LiveEndpointBlockedError:
+        raise
+    except (URLError, OSError, TimeoutError, ValueError) as exc:
+        raise LiveEndpointBlockedError(
+            "Target failed harness attestation: refusing to send benchmark traffic to unverified server"
+        ) from exc
+
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise LiveEndpointBlockedError(
+            "Target returned non-JSON attestation response"
+        ) from exc
+
+    if not isinstance(payload, dict) or payload.get("mock_only") is not True:
+        raise LiveEndpointBlockedError("Target did not attest mock_only=true")
+    if payload.get("session_id") != session_id:
+        raise LiveEndpointBlockedError(
+            "Target attestation session_id mismatch (stale or foreign server)"
+        )
+    if payload.get("target_type") != expected_target_type:
+        raise LiveEndpointBlockedError("Target attestation target_type mismatch")
+    if payload.get("provider_mode") != expected_provider_mode:
+        raise LiveEndpointBlockedError("Target attestation provider_mode mismatch")
+    actual_mac = payload.get("mac")
+    expected_mac = compute_attestation_mac(
+        session_secret=session_secret,
+        session_id=session_id,
+        nonce=nonce,
+        target_type=expected_target_type,
+        provider_mode=expected_provider_mode,
+    )
+    if not isinstance(actual_mac, str) or not hmac.compare_digest(
+        actual_mac, expected_mac
+    ):
+        raise LiveEndpointBlockedError(
+            "Target failed cryptographic harness attestation MAC check"
+        )
+
+
 def verify_harness_target(
     target: object,
     *,
     expected_host: str | None = None,
     expected_target_type: str | None = None,
-) -> HarnessTargetProtocol:
-    """Verify the target is a live, harness-owned mock instance before any traffic is sent.
+    expected_provider_mode: str | None = None,
+) -> HarnessSession:
+    """Verify target is an active, registered, concrete harness server via registry + HMAC attestation.
 
-    A loopback URL, clean caller environment, or self-reported response header alone
+    A duck-typed fake object, loopback URL, clean caller environment, or response header
     can never authorize benchmark traffic.
     """
-    if target is None or not isinstance(target, HarnessTargetProtocol):
+    if target is None:
         raise LiveEndpointBlockedError(
             "Refusing unverified or arbitrary URL target: benchmark load requires a harness-owned mock target"
         )
-    if not target.is_running:
+    target_cls = type(target)
+    if (target_cls.__module__, target_cls.__name__) not in _TRUSTED_HARNESS_TYPES:
+        raise LiveEndpointBlockedError(
+            "Refusing forged or untrusted benchmark target object"
+        )
+
+    session_id = getattr(target, "harness_token", None)
+    if not isinstance(session_id, str) or not session_id:
+        raise LiveEndpointBlockedError(
+            "Refusing benchmark startup: target has no active harness session"
+        )
+
+    with _REGISTRY_LOCK:
+        session = _ACTIVE_HARNESS_SESSIONS.get(session_id)
+
+    if session is None or session.target is not target:
+        raise LiveEndpointBlockedError(
+            "Refusing benchmark startup: target session is inactive, stale, or forged"
+        )
+    if not getattr(target, "is_running", False):
         raise LiveEndpointBlockedError(
             "Refusing benchmark startup: harness-owned mock target is not running"
         )
-    normalized_target_url = validate_local_target_host(target.url)
+    normalized_target_url = validate_local_target_host(getattr(target, "url", ""))
+    if normalized_target_url != session.url:
+        raise LiveEndpointBlockedError(
+            "Refusing benchmark startup: target URL drifted from registered harness session"
+        )
     if expected_host is not None:
         normalized_expected = validate_local_target_host(expected_host)
-        if normalized_target_url != normalized_expected:
+        if session.url != normalized_expected:
             raise LiveEndpointBlockedError(
                 "Refusing benchmark startup: config target_host does not match harness-owned target URL"
             )
-    if target.target_type not in _ALLOWED_TARGET_TYPES:
+    if expected_target_type is not None and session.target_type != expected_target_type:
         raise LiveEndpointBlockedError(
-            f"Refusing unsupported benchmark target_type: {target.target_type!r}"
+            f"Refusing mismatched target_type: expected {expected_target_type!r}, got {session.target_type!r}"
         )
-    if expected_target_type is not None and target.target_type != expected_target_type:
-        raise LiveEndpointBlockedError(
-            f"Refusing mismatched target_type: expected {expected_target_type!r}, got {target.target_type!r}"
-        )
-    if not isinstance(target.dispatch_tracker, DispatchTracker):
-        raise LiveEndpointBlockedError(
-            "Refusing benchmark startup: target lacks a verified DispatchTracker"
-        )
-    if not target.harness_token or len(target.harness_token) < 32:
-        raise LiveEndpointBlockedError(
-            "Refusing benchmark startup: target lacks a valid harness ownership token"
-        )
-    providers = target.providers
-    if len(providers) != 2 or not all(
-        isinstance(p, CountingMockProvider) and p.tracker is target.dispatch_tracker
-        for p in providers
+    if (
+        expected_provider_mode is not None
+        and session.provider_mode != expected_provider_mode.strip().lower()
     ):
         raise LiveEndpointBlockedError(
-            "Refusing benchmark startup: target providers are not verified CountingMockProvider instances bound to the harness tracker"
+            f"Refusing mismatched provider_mode: expected {expected_provider_mode!r}, got {session.provider_mode!r}"
         )
-    return target
+    _validate_providers(session.providers, session.dispatch_tracker)
+
+    verify_target_attestation(
+        target_host=session.url,
+        session_id=session.session_id,
+        session_secret=session.session_secret,
+        expected_target_type=session.target_type,
+        expected_provider_mode=session.provider_mode,
+    )
+    return session
 
 
 def validate_benchmark_safety(
@@ -174,5 +383,9 @@ def validate_benchmark_safety(
     validate_no_live_providers(provider_mode=provider_mode, env=env)
     normalized_host = validate_local_target_host(target_host)
     if require_harness_target:
-        verify_harness_target(target, expected_host=normalized_host)
+        verify_harness_target(
+            target,
+            expected_host=normalized_host,
+            expected_provider_mode=provider_mode,
+        )
     return normalized_host

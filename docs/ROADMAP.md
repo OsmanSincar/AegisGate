@@ -18,4 +18,19 @@ Owner updates this board only after assignment/merge.
 | 013 | V1 validation and measurements | Codex | 010,011,012 | DONE |
 | 014 | Release documentation | Antigravity | 013 | DONE |
 
-Suggested waves: 001; 002+003; 004+005 (006 when free); 007+009/011; 008+012; 010; 013; 014. Assign only dependency-ready tasks, not necessarily preferred agent. V2 deferred. If schedule slips, release a clearly labeled partial MVP rather than claim incomplete V1.
+## V1 Release Hardening
+
+Public release is on hold following the [final audit of `cf84ae9`](AUDIT_V1.md). The original V1 implementation tasks remain DONE.
+
+| ID | Task | Preferred agent | Dependencies | Status |
+|---|---|---|---|---|
+| 015 | Benchmark Safety & Accuracy | Codex | 010,012,013 | READY |
+| 016 | Runtime & Metrics Hardening | Codex | 002,004,005,009,010 | READY |
+| 017 | Deployment & Provider Correctness | Codex | 006,010,011,016 | BLOCKED |
+| 018 | Final Revalidation | Codex | 015,016,017 | BLOCKED |
+
+TASK-015 and TASK-016 can start in parallel in separate worktrees. TASK-017 can start after TASK-016 merges. TASK-018 starts after all three fixes merge and owns release-facing contract and results updates. The repository remains private pending independent revalidation and explicit owner approval.
+
+## V1.1 technical debt
+
+- V1-A09 (LOW) — Preserve pricing source and effective date for historical metrics, or provide immutable lookup by pricing version. See [audit evidence](AUDIT_V1.md#v1-a09--stored-metrics-omit-pricing-source-and-effective-date). Deferred from the V1 release gate. V2 remains deferred.

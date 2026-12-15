@@ -1,5 +1,5 @@
 # TASK-017 — Deployment & Provider Correctness
-Status: REVIEW | Preferred agent: Codex | Dependencies: 006,010,011,016
+Status: DONE | Preferred agent: Codex | Dependencies: 006,010,011,016
 
 ## Scope
 Resolve V1-A03, V1-A05 and V1-A08 in [the audit](../docs/AUDIT_V1.md). Fix container runtime configuration and provider consistency while preserving the V1 HTTP usage response shape.
@@ -29,4 +29,6 @@ Resolve V1-A03, V1-A05 and V1-A08 in [the audit](../docs/AUDIT_V1.md). Fix conta
 - `uv run --locked --offline python -m pytest -vv tests/deployment/test_compose_smoke.py` (with `AEGISGATE_TEST_MODEL_DIR`) — exit 0, `3 passed in 34.68s` (fixture cost `$0.00006000` verified end-to-end inside built gateway container; 0 secret/model leaks in image layers or logs).
 - `scripts/ci_check.ps1 -PythonVersion 3.12 -UvPath <uv.exe> -Offline` (with `AEGISGATE_TEST_MODEL_DIR`) — exit 0, `236 passed in 149.98s` (`total=236 skipped=0 failures=0 errors=0`), `ruff check app tests infra scripts` (0 violations), `ruff format --check app tests infra scripts` (78 files formatted), `uv lock --check --offline` (78 packages resolved), `docker compose -f compose.yaml --profile app config -q` (exit 0).
 - Blockers — none.
-- Next action — Owner review and merge `task/017-deployment-provider-hardening` into `main`, then update `docs/STATUS.md`, `docs/ROADMAP.md`, and `docs/AUDIT_V1.md` and unblock TASK-018.
+- Commit — `4368a82` on `task/017-deployment-provider-hardening`, merged into `main` at `4ba2075`.
+- Post-merge verification on `main` (`4ba2075`) — `scripts/ci_check.ps1 -PythonVersion 3.12 -Offline` (with `AEGISGATE_TEST_MODEL_DIR`) passed (`236 passed in 233.79s`, `skipped=0`, `failures=0`, `errors=0`), `ruff check app tests infra scripts` (0 violations), `ruff format --check app tests infra scripts` (78 files formatted), `uv lock --check --offline` (78 packages resolved), `docker compose -f compose.yaml --profile app config -q` (exit 0).
+- Next action — Closed (`DONE`); `V1-A03`, `V1-A05`, and `V1-A08` marked `RESOLVED IN CODE`, TASK-018 unblocked (`READY`).

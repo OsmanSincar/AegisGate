@@ -1,5 +1,5 @@
 # TASK-018 — Final Revalidation
-Status: BLOCKED | Preferred agent: Codex | Dependencies: 015,016,017
+Status: READY | Preferred agent: Codex | Dependencies: 015,016,017
 
 ## Scope
 Independently verify integrated fixes for V1-A01 through V1-A08 in [the audit](../docs/AUDIT_V1.md). Reproduce benchmarks and validate release documentation and CI. V1-A09 remains V1.1 technical debt.

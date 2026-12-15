@@ -28,6 +28,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. The app profile omits authentication and provider configuration and an ONNX model mount. Passing liveness does not establish that authenticated chat is ready to serve. The documented profile can appear healthy with chat unavailable or L2 disabled.
 - Reproduction and evidence. `docker compose --profile app config --format json` with fixture inputs showed only the app name, database DSN and Redis URL in the gateway environment and no gateway volume. CI covered Compose configuration and host-side service fixtures without an authenticated chat smoke test against the built gateway container.
 - Resolution in TASK-017. Wire runtime inputs securely and require an authenticated chat smoke test through the built gateway container. Update the public setup instructions in TASK-018.
+- Status — **RESOLVED IN CODE (TASK-017, `4368a82` merged at `4ba2075`; pending TASK-018 documentation alignment and final revalidation).** `compose.yaml` wires runtime-only HMAC secret, gateway JSON config, provider credentials, and a read-only `/app/models/multilingual-e5-small:ro` bind mount with `/health/ready` healthcheck; `.dockerignore` and `Dockerfile` keep secrets and model binaries outside image layers; `/health/ready` returns 503 (`not_ready`) when auth or providers are unconfigured while preserving 200 when model assets are absent; `tests/deployment/test_compose_smoke.py` verifies authenticated chat (`MISS`/`HIT-L1`), 401/422 rejections, read-only model visibility, and zero secret/model leaks against the built container with isolated mock upstreams.
 
 ## MEDIUM
 
@@ -45,6 +46,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. Gemini candidate output tokens are mapped to completion tokens, and pricing uses that count without its billable thinking tokens. Estimates undercount output charges when thinking is reported.
 - Reproduction and evidence. HTTPX MockTransport supplied 10 prompt, 5 candidate, 20 thinking and 35 total tokens. At fixture rates of $1 input and $2 output per million, the estimator returned $0.00002000 instead of $0.00006000. Gemini lists thinking in output pricing. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)
 - Resolution in TASK-017. Track billable output separately while preserving public usage semantics. Preserve null when required pricing inputs are unknown.
+- Status — **RESOLVED IN CODE (TASK-017, `4368a82` merged at `4ba2075`; pending TASK-018 final revalidation).** `ProviderUsage` and `TokenUsageMetric` track `billable_output_tokens` and `billable_output_known` separately from public `completion_tokens`; Gemini adds valid non-negative `thoughtsTokenCount` without double counting (`$0.00006000` at `$1/$2` per million for 10/5/20/35) and marks malformed counts unknown (`estimated_cost=None`); Groq bills `completion_tokens` once; public HTTP `usage`, unbilled cache hits, and unbilled simulated traffic are preserved.
 
 ### V1-A06 — Benchmark dispatch and false-hit figures measure the wrong events
 
@@ -68,6 +70,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. Gemini lifts all system messages into a top-level instruction, whereas Groq preserves the sequence. Accepted conversations with interleaved system messages can carry different instructions after fallback.
 - Reproduction and evidence. An interleaved sequence sent to both adapters via MockTransport produced different instruction placement in the captured wire payloads. No live model output was tested.
 - Resolution in TASK-017. Enforce a shared canonical sequence, with leading system messages only. Verify the same accepted input and rejection rule across both adapters and document the contract in TASK-018.
+- Status — **RESOLVED IN CODE (TASK-017, `4368a82` merged at `4ba2075`; pending TASK-018 contract documentation and final revalidation).** Shared `validate_message_sequence` enforces a leading-only system block with at least one non-system message in HTTP validation (`app/api/routes.py`, returning 422 before caching/dispatch) and directly in `GeminiProvider` and `GroqProvider` (non-retryable `INVALID_REQUEST` with zero outbound calls); multi-system order preservation across Gemini->Groq fallback is verified via MockTransport.
 
 ## LOW — V1.1 technical debt
 

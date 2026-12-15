@@ -1,5 +1,5 @@
 # TASK-017 — Deployment & Provider Correctness
-Status: BLOCKED | Preferred agent: Codex | Dependencies: 006,010,011,016
+Status: READY | Preferred agent: Codex | Dependencies: 006,010,011,016
 
 ## Scope
 Resolve V1-A03, V1-A05 and V1-A08 in [the audit](../docs/AUDIT_V1.md). Fix container runtime configuration and provider consistency while preserving the V1 HTTP usage response shape.
@@ -20,4 +20,4 @@ Resolve V1-A03, V1-A05 and V1-A08 in [the audit](../docs/AUDIT_V1.md). Fix conta
 ## Handoff
 - Agent / branch — unassigned; suggested branch `task/017-deployment-providers`.
 - Progress / changed files / test results — planning only; implementation and tests pending.
-- Next action — wait for TASK-016 to merge, then take the shared runtime files from current main.
+- Next action — take the shared runtime files from current main when assigned. TASK-016 merged at `d9a75c1`.

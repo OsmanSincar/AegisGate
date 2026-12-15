@@ -25,11 +25,11 @@ Public release is on hold following the [final audit of `cf84ae9`](AUDIT_V1.md).
 | ID | Task | Preferred agent | Dependencies | Status |
 |---|---|---|---|---|
 | 015 | Benchmark Safety & Accuracy | Codex | 010,012,013 | DONE |
-| 016 | Runtime & Metrics Hardening | Codex | 002,004,005,009,010 | READY |
-| 017 | Deployment & Provider Correctness | Codex | 006,010,011,016 | BLOCKED |
+| 016 | Runtime & Metrics Hardening | Codex | 002,004,005,009,010 | DONE |
+| 017 | Deployment & Provider Correctness | Codex | 006,010,011,016 | READY |
 | 018 | Final Revalidation | Codex | 015,016,017 | BLOCKED |
 
-TASK-015 and TASK-016 can start in parallel in separate worktrees. TASK-017 can start after TASK-016 merges. TASK-018 starts after all three fixes merge and owns release-facing contract and results updates. The repository remains private pending independent revalidation and explicit owner approval.
+TASK-015 and TASK-016 are merged. TASK-017 is ready for assignment. TASK-018 starts after TASK-017 merges and owns release-facing contract and results updates. The repository remains private pending independent revalidation and explicit owner approval.
 
 ## V1.1 technical debt
 

@@ -1,5 +1,5 @@
 # TASK-016 — Runtime & Metrics Hardening
-Status: REVIEW | Preferred agent: Codex | Dependencies: 002,004,005,009,010
+Status: DONE | Preferred agent: Codex | Dependencies: 002,004,005,009,010
 
 ## Scope
 Resolve V1-A02, V1-A04 and V1-A07 in [the audit](../docs/AUDIT_V1.md). Bound metrics work, enforce an ingress deadline and close interrupted startup resources. Preserve tenant isolation and current error envelopes.
@@ -26,7 +26,7 @@ Resolve V1-A02, V1-A04 and V1-A07 in [the audit](../docs/AUDIT_V1.md). Bound met
 - `python -B -m pytest -q -r s --tb=short -p no:cacheprovider` — exit 0, 205 passed in 102.23s, zero skipped on Windows Python 3.12.0. Real local Redis, PostgreSQL/pgvector and pinned CPU ONNX used. Upstreams were deterministic mocks.
 - `python -m ruff check --no-cache app tests infra scripts` and `python -m ruff format --no-cache --check app tests infra scripts` — exit 0, 72 files formatted. `uv lock --check --offline` (0.13.15) — exit 0, 78 packages. `git diff --check` — exit 0.
 - Limits — A write already submitted to a storage server before cancellation may complete on that server. Cancelled requests do not retry writes.
-- Next action — Owner review and merge decision.
+- Next action — Closed after owner-approved merge.
 
 ### Repeated cancellation follow-up
 
@@ -43,3 +43,9 @@ Resolve V1-A02, V1-A04 and V1-A07 in [the audit](../docs/AUDIT_V1.md). Bound met
 - Regression coverage — `tests/storage/test_startup_cancellation.py` exercises manager and direct-store shutdown during real PostgreSQL/Redis acquisition, connections that finish opening despite interruption, startup during shutdown, concurrent and repeated startup/shutdown, interrupted migrations, partial startup failure and retry, and retained ownership when cleanup itself fails. The previous repeated cancellation tests remain intact.
 - `python -B -m pytest -q -r s --tb=short -p no:cacheprovider` — exit 0, 218 passed in 90.99s, zero skipped. Real PostgreSQL/pgvector, Redis and pinned CPU ONNX were used with mock upstreams. Targeted lifecycle run — 16 passed.
 - `python -m ruff check --no-cache app tests infra scripts` and `python -m ruff format --no-cache --check app tests infra scripts` — exit 0, 72 files formatted. `uv lock --check --offline` — exit 0, 78 packages. `git diff --check` — exit 0.
+
+### Merge verification
+
+- Final lifecycle review — 16 targeted tests passed, including both previous release blockers against real PostgreSQL and Redis.
+- Merged into `main` at `d9a75c1` from `1c0462e` and `3f215f5`. TASK-015 benchmark code and tests are unchanged.
+- `scripts/ci_check.ps1 -PythonVersion 3.12 -Offline` — 223 passed in 112.74s, zero skipped. Real PostgreSQL/pgvector, Redis, pinned ONNX and Locust ran. Compose, the 78-package lock and Ruff lint/format across 75 files passed.

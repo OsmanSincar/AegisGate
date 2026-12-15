@@ -20,6 +20,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. An authenticated client can request the aggregate without a bounded time range. PostgreSQL returns every matching row, and Python materializes and sorts the history on the event loop. Latency and memory grow with the history and concurrent queries.
 - Reproduction and evidence. A synthetic cursor at 10,000 rows confirmed complete materialization. Service degradation under load is a risk inferred from the behavior. No crash was observed.
 - Resolution in TASK-016. Enforce a server-side time window and resource limits. Aggregate in PostgreSQL with tenant predicates and preserve the documented metric semantics.
+- Status — **RESOLVED IN CODE (TASK-016, merged at `d9a75c1`; pending TASK-018 final revalidation).** PostgreSQL returns tenant-scoped aggregates within a 24-hour default and seven-day maximum window. Summary queries use a two-second timeout and at most two concurrent queries per gateway. Real PostgreSQL tests verify isolation, boundaries and recovery after timeout.
 
 ### V1-A03 — Documented Compose gateway lacks runtime inputs
 
@@ -36,6 +37,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. The Router starts a monotonic budget when it begins upstream work. Request body handling, authentication, cache and metrics are outside that budget, so client latency can exceed the advertised limit.
 - Reproduction and evidence. An ASGI test with authentication delayed 120 ms and a 30 ms Router budget returned HTTP 200 after roughly 141 ms. The existing Router deadline retained its intended upstream scope.
 - Resolution in TASK-016. Start the deadline at ingress, propagate the remaining time, and ensure retries, fallback, cancellation and deadline error mapping remain bounded. Align the release documentation in TASK-018.
+- Status — **RESOLVED IN CODE (TASK-016, merged at `d9a75c1`; pending TASK-018 documentation alignment and final revalidation).** A monotonic ingress deadline bounds body reads, security checks, cache, upstream work and best-effort metrics. Retry and fallback use the remaining budget. Gateway tests cover stage stalls and cancellation.
 
 ### V1-A05 — Gemini thinking tokens are omitted from estimated cost
 
@@ -58,6 +60,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. Startup awaits open/ping before registering ownership, and `except Exception` misses `asyncio.CancelledError`. Shutdown can lose access to a provisional pool or client and leave resources open on interrupted startup.
 - Reproduction and evidence. Controlled stubs blocked open/ping. Cancelling startup and calling outer shutdown left both provisional closer call counts at zero.
 - Resolution in TASK-016. Establish ownership before cancellable work or close provisional handles on every exit. Propagate cancellation and verify close-once behavior.
+- Status — **RESOLVED IN CODE (TASK-016, `1d2cb08` with fixes `b6dc7b9` and `3f215f5` merged at `d9a75c1`; pending TASK-018 final revalidation).** Startup and shutdown are coordinated at manager and driver level. Shutdown joins acquisition and cleanup before releasing ownership. The targeted review reran 16 tests, including real PostgreSQL and Redis regressions for repeated cancellation and connections that finish opening during shutdown.
 
 ### V1-A08 — Interleaved system messages have inconsistent provider semantics
 

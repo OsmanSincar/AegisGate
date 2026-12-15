@@ -1,10 +1,10 @@
 """Locust user definition for AegisGate local benchmark scenarios.
 
-Refuses startup if any live provider key or non-local host is configured.
+Fails closed before spawning any users unless an isolated, harness-owned mock
+target has been verified and attached. Arbitrary URLs, clean caller env, or
+self-reported response headers alone can never authorize benchmark traffic.
 """
 
-import json
-import os
 import threading
 import time
 from typing import Any
@@ -12,9 +12,16 @@ from typing import Any
 from locust import HttpUser, between, events, task
 from locust.env import Environment
 
-from scripts.benchmark.config import BenchmarkConfig, BenchmarkScenario
-from scripts.benchmark.report import BenchmarkMetricsCollector, BenchmarkSample
-from scripts.benchmark.safety import validate_benchmark_safety
+from scripts.benchmark.config import BenchmarkConfig
+from scripts.benchmark.report import (
+    BenchmarkMetricsCollector,
+    BenchmarkSample,
+    evaluate_cache_correctness,
+)
+from scripts.benchmark.safety import (
+    LiveEndpointBlockedError,
+    validate_benchmark_safety,
+)
 from scripts.benchmark.workloads import WorkloadGenerator
 
 _WORKER_LOCK = threading.Lock()
@@ -28,32 +35,34 @@ def _next_worker_index() -> int:
         return _WORKER_SEQ
 
 
-def _load_config_from_env(host: str | None) -> BenchmarkConfig:
-    raw = os.environ.get("AEGISGATE_BENCHMARK_CONFIG_JSON", "").strip()
-    if raw:
-        data = json.loads(raw)
-        if host:
-            data["target_host"] = host
-        return BenchmarkConfig.model_validate(data)
-    scenario_raw = os.environ.get("AEGISGATE_BENCHMARK_SCENARIO", "cache_off").strip()
-    provider_mode = os.environ.get("AEGISGATE_BENCHMARK_PROVIDER_MODE", "mock").strip()
-    return BenchmarkConfig(
-        scenario=BenchmarkScenario(scenario_raw),
-        target_host=host or "http://127.0.0.1:8000",
-        provider_mode="chaos" if provider_mode == "chaos" else "mock",
-    )
+def _extract_answer_text(response: Any) -> str | None:
+    try:
+        data = response.json()
+        choices = data.get("choices")
+        if isinstance(choices, list) and choices:
+            message = choices[0].get("message")
+            if isinstance(message, dict) and isinstance(message.get("content"), str):
+                return str(message["content"])
+    except Exception:
+        return None
+    return None
 
 
 @events.init.add_listener
-def _enforce_local_mock_only(environment: Environment, **_kwargs: Any) -> None:
-    """Fail closed before Locust spawns any users if live endpoints/keys are detected."""
+def _enforce_harness_owned_mock_only(environment: Environment, **_kwargs: Any) -> None:
+    """Fail closed before Locust spawns any users if no verified harness target is bound."""
     config: BenchmarkConfig | None = getattr(environment, "aegis_config", None)
     if config is None:
-        config = _load_config_from_env(environment.host)
-        environment.aegis_config = config  # type: ignore[attr-defined]
+        raise LiveEndpointBlockedError(
+            "Refusing standalone Locust run against arbitrary host: launch via scripts.benchmark.runner with a verified harness-owned mock target"
+        )
+    authorized_worker = bool(getattr(environment, "aegis_worker_authorized", False))
+    target = getattr(environment, "aegis_target", None)
     validate_benchmark_safety(
         target_host=config.target_host,
         provider_mode=config.provider_mode,
+        target=target,
+        require_harness_target=not authorized_worker,
     )
     if not hasattr(environment, "aegis_collector"):
         environment.aegis_collector = BenchmarkMetricsCollector()  # type: ignore[attr-defined]
@@ -91,21 +100,36 @@ class AegisGateBenchmarkUser(HttpUser):
         ) as response:
             elapsed_ms = (time.monotonic() - start) * 1000.0
             status = int(response.status_code)
+            request_id = response.headers.get("X-Request-ID")
             cache_header = response.headers.get("X-Cache", "BYPASS").upper()
             provider_header = response.headers.get("X-Provider")
-            is_false_hit = req.is_negative_semantic_case and cache_header == "HIT-L2"
+            actual_answer = _extract_answer_text(response) if status == 200 else None
 
-            # In rate-limit and chaos scenarios, expected 429/503 responses are recorded
-            # honestly in our collector and counted in error/rate-limit metrics.
+            is_correct_hit, is_false_hit, is_false_miss = evaluate_cache_correctness(
+                status_code=status,
+                cache_outcome=cache_header,
+                actual_answer=actual_answer,
+                expected_answer=req.expected_answer,
+                forbidden_answers=req.forbidden_answers,
+                is_negative_semantic_case=req.is_negative_semantic_case,
+                expect_cache_hit=req.expect_cache_hit,
+            )
+
             if status == 200 and not is_false_hit:
                 response.success()
             else:
-                reason = "false_semantic_hit" if is_false_hit else f"http_{status}"
+                reason = (
+                    f"false_cache_hit:{cache_header}"
+                    if is_false_hit
+                    else f"http_{status}"
+                )
                 response.failure(reason)
 
             self._collector.add(
                 BenchmarkSample(
+                    request_id=request_id,
                     label=req.label,
+                    case_kind=req.case_kind,
                     status_code=status,
                     latency_ms=elapsed_ms,
                     cache_outcome=cache_header,
@@ -113,6 +137,8 @@ class AegisGateBenchmarkUser(HttpUser):
                     is_error=status >= 400 or is_false_hit,
                     is_warmup=is_warmup,
                     is_negative_semantic_case=req.is_negative_semantic_case,
+                    is_correct_hit=is_correct_hit,
                     is_false_hit=is_false_hit,
+                    is_false_miss=is_false_miss,
                 )
             )

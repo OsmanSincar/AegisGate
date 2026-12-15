@@ -1,5 +1,5 @@
 # TASK-015 — Benchmark Safety & Accuracy
-Status: READY | Preferred agent: Codex | Dependencies: 010,012,013
+Status: REVIEW | Preferred agent: Codex | Dependencies: 010,012,013
 
 ## Scope
 Resolve V1-A01 and V1-A06 in [the audit](../docs/AUDIT_V1.md). Exercise the integrated gateway over HTTP with deterministic Mock/Chaos providers. Keep benchmark work isolated from production runtime and TASK-016.
@@ -18,6 +18,19 @@ Resolve V1-A01 and V1-A06 in [the audit](../docs/AUDIT_V1.md). Exercise the inte
 - Run `uv run --locked --offline pytest -q tests/benchmark`, Ruff lint/format on the changed Python files and `uv lock --check --offline`. Record exact commands, exit codes, counts and any blockers. Use REVIEW on acceptance. Owner marks DONE after merge.
 
 ## Handoff
-- Agent / branch — unassigned; suggested branch `task/015-benchmark-hardening`.
-- Progress / changed files / test results — planning only; implementation and tests pending.
-- Next action — branch from current main when assigned. Can run in parallel with TASK-016.
+- Agent — Antigravity
+- Branch — `task/015-benchmark-hardening` (branched from `main` at `15605d8`)
+- Progress — Resolved `V1-A01` and `V1-A06` strictly within `scripts/benchmark/` and `tests/benchmark/` without touching `app/`, `docs/results/`, `pyproject.toml`, or `uv.lock`:
+  - Added `scripts/benchmark/instrumentation.py` (`DispatchTracker`, `CountingMockProvider`, `BenchmarkMeasurementError`) counting every actual dispatch at provider entry keyed by `X-Request-ID`, attributing measured vs warmup dispatches exclusively to the run and excluding unrelated traffic.
+  - Hardened `scripts/benchmark/safety.py`, `locustfile.py`, `_locust_worker.py`, and `runner.py` with `HarnessTargetProtocol` / `verify_harness_target`: `run_benchmark` refuses arbitrary URLs, unverified targets, stopped targets, or live-configured env before any warmup or measured traffic. Smoke (`local_mock_harness`) and integrated (`integrated_mock_gateway`) targets are separately labeled with `simulated=true`.
+  - Added `scripts/benchmark/integrated_gateway.py` (`IntegratedMockGatewayServer`) instantiating real `app.main.create_app(..., providers=(CountingMockProvider(...), CountingMockProvider(...)))` over loopback HTTP with PostgreSQL/pgvector, Redis, and CPU ONNX.
+  - Updated `scripts/benchmark/workloads.py` and `report.py` with deterministic expected/forbidden answers and `evaluate_cache_correctness`, attributing `correct_hits_by_layer`, `false_hits_by_layer` (both direct `HIT-L2` and promoted `HIT-L1`), `false_miss_count`, and `case_counts` while failing closed on missing `DispatchTracker` or `X-Request-ID`.
+- Changed files — `scripts/benchmark/__init__.py`, `scripts/benchmark/_locust_worker.py`, `scripts/benchmark/config.py`, `scripts/benchmark/instrumentation.py`, `scripts/benchmark/integrated_gateway.py`, `scripts/benchmark/local_mock_server.py`, `scripts/benchmark/locustfile.py`, `scripts/benchmark/report.py`, `scripts/benchmark/runner.py`, `scripts/benchmark/safety.py`, `scripts/benchmark/workloads.py`, `tests/benchmark/test_benchmark_safety_and_workloads.py`, `tests/benchmark/test_benchmark_smoke.py`, `tasks/TASK-015.md`.
+- `uv run --locked --offline python -m pytest -q tests/benchmark` (with `AEGISGATE_TEST_MODEL_DIR`) — exit 0, `30 passed in 45.96s` (`skipped=0`).
+- `scripts/ci_check.ps1 -PythonVersion 3.12 -UvPath <uv.exe> -Offline` (with `AEGISGATE_TEST_MODEL_DIR`) — exit 0, `196 passed in 104.18s` (`total=196 skipped=0 failures=0 errors=0`), 0 leftover containers.
+- `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
+- `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 74 files already formatted.
+- `uv lock --check --offline` — exit 0, 78 packages resolved.
+- Commit — recorded on `task/015-benchmark-hardening` HEAD (see branch log).
+- Blockers — none. Historical raw benchmark results under `docs/results/` were left untouched (regeneration scoped to TASK-018).
+- Next action — Owner review and merge `task/015-benchmark-hardening` into `main`, then update `docs/STATUS.md` and `docs/ROADMAP.md`.

@@ -1,10 +1,12 @@
 import asyncio
 import json
+import secrets
 import socket
 import threading
 import time
+from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from app.providers import (
@@ -13,27 +15,70 @@ from app.providers import (
     MockStep,
     ProviderMessage,
     ProviderRequest,
+    ProviderResponse,
     ProviderUsage,
 )
 from app.resilience import Router, RoutingError
+from scripts.benchmark.instrumentation import CountingMockProvider, DispatchTracker
+from scripts.benchmark.workloads import EXACT_ANSWERS, FAQ_ANSWERS
 
 # Curated FAQ mapping used ONLY by the local mock smoke harness (NOT real ONNX/pgvector L2).
 _HARNESS_FAQ_CANONICAL: dict[str, str] = {
     "what are your customer support hours?": "faq.support_hours",
-    "when is customer support open?": "faq.support_hours",
-    "could you tell me the support operating hours?": "faq.support_hours",
+    "what are the customer support hours?": "faq.support_hours",
+    "could you tell me your customer support hours?": "faq.support_hours",
     "how do i reset my account password?": "faq.password_reset",
-    "what steps reset a forgotten password?": "faq.password_reset",
+    "how can i reset my account password?": "faq.password_reset",
     "what is the refund window for annual plans?": "faq.refund_window",
-    "how many days do i have to request an annual refund?": "faq.refund_window",
+    "what is the refund policy window for annual plans?": "faq.refund_window",
 }
+
+
+class DeterministicAnswerMockProvider(MockProvider):
+    """MockProvider returning deterministic prompt-mapped answers for cache correctness verification."""
+
+    def __init__(
+        self,
+        steps: Iterable[MockStep],
+        *,
+        name: str = "mock",
+    ) -> None:
+        super().__init__(steps, name=name)
+
+    async def generate(
+        self, request: ProviderRequest, *, timeout_s: float
+    ) -> ProviderResponse:
+        resp = await super().generate(request, timeout_s=timeout_s)
+        user_text = ""
+        for msg in reversed(request.messages):
+            if msg.role == "user":
+                user_text = msg.content
+                break
+        if user_text in EXACT_ANSWERS:
+            return ProviderResponse(
+                text=EXACT_ANSWERS[user_text],
+                actual_model=resp.actual_model,
+                provider=resp.provider,
+                finish_reason=resp.finish_reason,
+                usage=resp.usage,
+            )
+        intent = _HARNESS_FAQ_CANONICAL.get(user_text.strip().lower())
+        if intent is not None and intent in FAQ_ANSWERS:
+            return ProviderResponse(
+                text=FAQ_ANSWERS[intent],
+                actual_model=resp.actual_model,
+                provider=resp.provider,
+                finish_reason=resp.finish_reason,
+                usage=resp.usage,
+            )
+        return resp
 
 
 class LocalMockGatewayServer:
     """Loopback-only deterministic Mock/Chaos HTTP target for smoke-testing the benchmark harness.
 
-    Uses real app.providers.MockProvider and app.resilience.Router. Explicitly NOT a substitute
-    for full TASK-008/TASK-010 gateway integration measurements (scoped to TASK-013).
+    Uses real app.providers.MockProvider wrapped in CountingMockProvider and app.resilience.Router.
+    Explicitly labeled target_type='local_mock_harness' (distinct from IntegratedMockGatewayServer).
     """
 
     def __init__(
@@ -43,16 +88,30 @@ class LocalMockGatewayServer:
         primary_delay_ms: float = 2.0,
         fallback_delay_ms: float = 4.0,
         rate_limit_quota: int | None = None,
+        valid_api_keys: set[str] | None = None,
+        primary_steps: tuple[MockStep, ...] | None = None,
+        fallback_steps: tuple[MockStep, ...] | None = None,
+        failure_threshold: int = 3,
+        cooldown_s: float = 0.1,
+        inject_false_semantic_hit_for_negative: bool = False,
     ) -> None:
         self._lock = threading.Lock()
         self._exact_cache: dict[str, dict[str, Any]] = {}
         self._semantic_cache: dict[str, dict[str, Any]] = {}
         self._rate_counts: dict[str, int] = {}
         self._rate_limit_quota = rate_limit_quota
-        self._router = self._build_router(
+        self._valid_api_keys = valid_api_keys
+        self._inject_false_semantic_hit = inject_false_semantic_hit_for_negative
+        self._dispatch_tracker = DispatchTracker()
+        self._harness_token = secrets.token_hex(32)
+        self._router, self._providers = self._build_router(
             provider_mode=provider_mode,
             primary_delay_ms=primary_delay_ms,
             fallback_delay_ms=fallback_delay_ms,
+            primary_steps=primary_steps,
+            fallback_steps=fallback_steps,
+            failure_threshold=failure_threshold,
+            cooldown_s=cooldown_s,
         )
         self._loop = asyncio.new_event_loop()
         self._loop_thread = threading.Thread(
@@ -62,19 +121,51 @@ class LocalMockGatewayServer:
         )
         self._server: ThreadingHTTPServer | None = None
         self._http_thread: threading.Thread | None = None
-        self.url: str = ""
+        self._url: str = ""
 
-    @staticmethod
+    @property
+    def url(self) -> str:
+        return self._url
+
+    @property
+    def target_type(
+        self,
+    ) -> Literal["local_mock_harness", "integrated_mock_gateway"]:
+        return "local_mock_harness"
+
+    @property
+    def dispatch_tracker(self) -> DispatchTracker:
+        return self._dispatch_tracker
+
+    @property
+    def providers(self) -> tuple[CountingMockProvider, CountingMockProvider]:
+        return self._providers
+
+    @property
+    def harness_token(self) -> str:
+        return self._harness_token
+
+    @property
+    def is_running(self) -> bool:
+        return self._server is not None and bool(self._url)
+
     def _build_router(
+        self,
         *,
         provider_mode: str,
         primary_delay_ms: float,
         fallback_delay_ms: float,
-    ) -> Router:
+        primary_steps: tuple[MockStep, ...] | None,
+        fallback_steps: tuple[MockStep, ...] | None,
+        failure_threshold: int,
+        cooldown_s: float,
+    ) -> tuple[Router, tuple[CountingMockProvider, CountingMockProvider]]:
         primary_delay_s = primary_delay_ms / 1000.0
         fallback_delay_s = fallback_delay_ms / 1000.0
 
-        if provider_mode == "chaos":
+        if primary_steps is not None:
+            p_steps = list(primary_steps)
+        elif provider_mode == "chaos":
             primary_pattern = [
                 MockStep(
                     outcome=MockOutcome.HTTP_500,
@@ -95,8 +186,9 @@ class LocalMockGatewayServer:
                     delay_s=primary_delay_s,
                 ),
             ]
+            p_steps = primary_pattern * 2000
         else:
-            primary_pattern = [
+            p_steps = [
                 MockStep(
                     outcome=MockOutcome.SUCCESS,
                     text="mock primary answer",
@@ -106,14 +198,12 @@ class LocalMockGatewayServer:
                         prompt_tokens=16, completion_tokens=8, total_tokens=24
                     ),
                 )
-            ]
+            ] * 2000
 
-        primary = MockProvider(
-            steps=primary_pattern * 2000,
-            name="mock-primary",
-        )
-        fallback = MockProvider(
-            steps=[
+        if fallback_steps is not None:
+            f_steps = list(fallback_steps)
+        else:
+            f_steps = [
                 MockStep(
                     outcome=MockOutcome.SUCCESS,
                     text="mock fallback answer",
@@ -123,18 +213,25 @@ class LocalMockGatewayServer:
                         prompt_tokens=16, completion_tokens=8, total_tokens=24
                     ),
                 )
-            ]
-            * 2000,
-            name="mock-fallback",
+            ] * 2000
+
+        primary = CountingMockProvider(
+            DeterministicAnswerMockProvider(steps=p_steps, name="mock-primary"),
+            self._dispatch_tracker,
         )
-        return Router(
+        fallback = CountingMockProvider(
+            DeterministicAnswerMockProvider(steps=f_steps, name="mock-fallback"),
+            self._dispatch_tracker,
+        )
+        router = Router(
             primary=primary,
             fallback=fallback,
             total_timeout_s=5.0,
             attempt_timeout_s=2.0,
-            failure_threshold=3,
-            cooldown_s=0.1,
+            failure_threshold=failure_threshold,
+            cooldown_s=cooldown_s,
         )
+        return router, (primary, fallback)
 
     def start(self) -> str:
         self._loop_thread.start()
@@ -154,22 +251,40 @@ class LocalMockGatewayServer:
                 if self.path != "/v1/chat/completions":
                     self._send_json(404, {"error": {"code": "not_found"}}, {})
                     return
+                request_id = f"bench_{uuid4().hex[:12]}"
                 length = int(self.headers.get("Content-Length", "0"))
                 raw_body = self.rfile.read(length)
                 try:
                     body = json.loads(raw_body.decode("utf-8"))
                 except Exception:
-                    self._send_json(422, {"error": {"code": "invalid_input"}}, {})
+                    self._send_json(
+                        422,
+                        {"error": {"code": "invalid_input", "request_id": request_id}},
+                        {"X-Request-ID": request_id},
+                    )
                     return
 
                 auth = self.headers.get("Authorization", "")
                 if not auth.startswith("Bearer ") or not auth[7:].strip():
-                    self._send_json(401, {"error": {"code": "invalid_key"}}, {})
+                    self._send_json(
+                        401,
+                        {"error": {"code": "invalid_key", "request_id": request_id}},
+                        {"X-Request-ID": request_id, "X-Cache": "BYPASS"},
+                    )
                     return
                 tenant_key = auth[7:].strip()
-                cache_mode = self.headers.get("X-Cache-Mode", "off").strip().lower()
-                request_id = f"bench_{uuid4().hex[:12]}"
+                if (
+                    outer._valid_api_keys is not None
+                    and tenant_key not in outer._valid_api_keys
+                ):
+                    self._send_json(
+                        401,
+                        {"error": {"code": "invalid_key", "request_id": request_id}},
+                        {"X-Request-ID": request_id, "X-Cache": "BYPASS"},
+                    )
+                    return
 
+                cache_mode = self.headers.get("X-Cache-Mode", "off").strip().lower()
                 status, resp_body, extra_headers = outer._handle_completion(
                     tenant_key=tenant_key,
                     cache_mode=cache_mode,
@@ -206,8 +321,8 @@ class LocalMockGatewayServer:
             daemon=True,
         )
         self._http_thread.start()
-        self.url = f"http://127.0.0.1:{port}"
-        return self.url
+        self._url = f"http://127.0.0.1:{port}"
+        return self._url
 
     def stop(self) -> None:
         if self._server is not None:
@@ -223,6 +338,7 @@ class LocalMockGatewayServer:
             self._loop_thread.join(timeout=3.0)
         if not self._loop.is_closed():
             self._loop.close()
+        self._url = ""
 
     def __enter__(self) -> "LocalMockGatewayServer":
         self.start()
@@ -273,6 +389,14 @@ class LocalMockGatewayServer:
                 return 200, cached, {"X-Cache": "HIT-L1"}
 
         intent = _HARNESS_FAQ_CANONICAL.get(user_text.strip().lower())
+        if (
+            intent is None
+            and cache_mode == "semantic"
+            and self._inject_false_semantic_hit
+        ):
+            # Controlled fault-injection mode ONLY for testing L2 false-hit & L1 promotion attribution.
+            intent = "faq.support_hours"
+
         if cache_mode == "semantic" and intent is not None:
             sem_key = f"{tenant_key}:{intent}"
             with self._lock:

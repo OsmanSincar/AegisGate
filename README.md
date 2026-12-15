@@ -1,29 +1,25 @@
 # AegisGate
 
-AegisGate is a modular-monolith AI gateway for OpenAI-shaped chat completions (`POST /v1/chat/completions`) built with Python, FastAPI, PostgreSQL/pgvector, Redis, and local CPU ONNX embeddings.
+AegisGate is an asynchronous AI gateway for OpenAI-shaped chat completions. It routes requests to Gemini and Groq, enforces tenant quotas, and supports opt-in exact and semantic caching.
 
-## Problem Statement
+[![CI](https://github.com/OsmanSincar/AegisGate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/OsmanSincar/AegisGate/actions/workflows/ci.yml)
+[![Python 3.11 and 3.12](https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB)](#technology-stack)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/OsmanSincar/AegisGate)](https://github.com/OsmanSincar/AegisGate/releases)
 
-Applications calling hosted LLM APIs often couple authentication, per-tenant quota enforcement, caching, upstream failover, and usage telemetry inside application code—or adopt aggressive semantic caching that leaks data across tenants or serves wrong answers for negated or parameterized prompts.
+## Problem statement
 
-AegisGate centralizes these concerns in a single, testable gateway with strict V1 boundaries:
-- **Server-side tenant identity and fail-closed rate limiting** before any cache lookup or upstream call.
-- **Conservative, opt-in two-level caching** (Redis L1 exact + PostgreSQL/pgvector L2 semantic) restricted to server-approved non-personal and curated FAQ workloads, with zero cross-tenant or cross-user sharing.
-- **Bounded upstream resilience** with a monotonic total request deadline, per-attempt timeouts, bounded retries, single fallback, and per-provider circuit breakers.
-- **Honest, secret-free telemetry** that never persists raw prompts, responses, or API keys, records `null` cost when pricing or usage is unknown, and separates simulated from real traffic.
+Applications that call hosted language models often implement access control, rate limits, retries, caching, and usage tracking separately. AegisGate centralizes these policies at one HTTP boundary so applications can share the same routing and security rules.
 
-## Core Features & Technology Stack
+## Key features
 
-| Layer | Implementation |
-|---|---|
-| HTTP & Composition | Python 3.11+, FastAPI, Pydantic v2, Uvicorn, async `httpx` |
-| Persistence & Vector Search | PostgreSQL 16 + `pgvector` (`psycopg` v3 async pool, versioned checksummed SQL migrations) |
-| Rate Limiting & L1 Cache | Redis 7 (`redis.asyncio`, atomic Lua fixed-window quota, mandatory TTLs) |
-| Local Embeddings (L2) | ONNX Runtime (CPU), `tokenizers`, `numpy` — pinned `intfloat/multilingual-e5-small` (`384` dims, SHA-256 verified) |
-| Providers & Resilience | Gemini & Groq HTTP adapters, deterministic `MockProvider` / Chaos sequences, `Router` + `CircuitBreaker` |
-| Testing, Lint & Load | `pytest`, Ruff, `uv` (`0.13.15` + committed `uv.lock`), Docker Compose, Locust (`2.48.0`) |
+- One chat endpoint with configured Gemini and Groq model aliases.
+- An end-to-end deadline, bounded retries, a single fallback, and per-provider circuit breakers.
+- Tenant authentication and atomic Redis quotas before cache lookup or provider dispatch.
+- Exact Redis caching and semantic pgvector caching for approved FAQ requests, using local CPU embeddings.
+- Tenant-scoped request metrics, provider attempt counts, token usage, and versioned cost estimates when pricing and usage are known.
 
-## Architecture & Request Flow
+## System architecture
 
 ```mermaid
 flowchart LR
@@ -32,9 +28,10 @@ flowchart LR
     Auth --> RL["Atomic Fixed-Window Rate Limit (Redis Lua)"]
     RL -->|"429 / 503 (fail closed)"| Client
     RL --> Policy["Cache Eligibility & Allowlist Policy"]
-    Policy -->|"off / ineligible"| Router["Resilience Router (12s deadline, Breaker)"]
+    Policy -->|"off / ineligible"| Router["Resilience router and circuit breakers"]
     Policy -->|"exact / semantic"| L1["L1 Exact Cache (Redis)"]
     L1 -->|"HIT-L1 (usage=null)"| Metrics["Async Metrics (PostgreSQL, drop-safe)"]
+    L1 -->|"Exact-only miss or cache unavailable"| Router
     L1 -->|"MISS + semantic"| Emb["Local CPU ONNX Embedding (384d)"]
     Emb --> L2["L2 Filtered Cosine Search (pgvector >= 0.92)"]
     L2 -->|"HIT-L2 -> Promote L1 (keep TTL)"| Metrics
@@ -46,36 +43,43 @@ flowchart LR
     Metrics --> Client
 ```
 
-### Module Layout
+## Request lifecycle
 
-- `app/main.py` — ASGI application factory and lifespan composition.
-- `app/api/` — HTTP schemas, routes (`/health/live`, `/health/ready`, `/v1/chat/completions`, `/metrics`), settings, and telemetry wrappers.
-- `app/security/` — HMAC-SHA256 API key authentication (`AuthService`) and atomic Redis rate limiter (`RateLimiter`).
-- `app/cache/` — Canonical request hashing, eligibility policy (`CachePolicy`, `is_cacheable_response`), Redis `ExactCache`, local CPU ONNX `EmbeddingService`, and pgvector `SemanticCache`.
-- `app/providers/` — `BaseProvider` protocol, `GeminiProvider`, `GroqProvider`, and deterministic `MockProvider`.
-- `app/resilience/` — `Router` (deadline, retry, fallback, 429 cooldown) and per-provider `CircuitBreaker`.
-- `app/storage/` — Async `PostgresPool`, `RedisStore`, versioned SQL migration runner, bounded expired-row cleanup, and secret-safe readiness probes.
-- `app/observability/` — Tenant-scoped `MetricsService` and explicit versioned `PricingCatalog`.
-- `infra/` — Versioned SQL migrations (`infra/migrations/0001_initial_schema.sql`), migration CLI, and cleanup CLI.
-- `scripts/benchmark/` — Fail-closed local Locust benchmark harness and reporter.
+1. Validate the request and resolve the tenant and key from the bearer credential.
+2. Apply the tenant's Redis quota. If the security store is unavailable, return HTTP `503`.
+3. Evaluate cache eligibility. Check Redis for an exact hit first, then search pgvector for an eligible semantic match.
+4. Route a miss or bypass to a provider. Retries and fallback share the remaining request budget.
+5. Cache eligible, complete answers and record best-effort telemetry within the remaining deadline. Cache hits incur no new upstream token charge.
 
-## Installation & Quick Start (Windows PowerShell)
+## Technology stack
+
+| Layer | Implementation |
+|---|---|
+| HTTP | Python 3.11 and 3.12, FastAPI, Pydantic v2, Uvicorn, async `httpx` |
+| Storage and vector search | PostgreSQL 16, pgvector, `psycopg` v3 async pool, checksummed SQL migrations |
+| Rate limiting and exact caching | Redis 7, atomic Lua fixed windows, cache TTLs |
+| Semantic embeddings | CPU ONNX Runtime, `tokenizers`, `numpy`, pinned 384-dimensional `intfloat/multilingual-e5-small` |
+| Testing and tooling | pytest, Ruff, uv, Docker Compose, Locust |
+
+## Quick Start
 
 ### Prerequisites
 
-- Python `3.11` or `3.12` (full integration verification used CPython `3.12.0`; unit subset verified on CPython `3.11.18`)
+- Python `3.11` or `3.12`. Both run the full integration suite in CI.
 - `uv==0.13.15`
 - Docker Engine with Docker Compose v2
 
-### 1. Install Locked Dependencies
+### 1. Clone and install dependencies
 
 ```powershell
+git clone https://github.com/OsmanSincar/AegisGate.git
+Set-Location AegisGate
 python -m pip install uv==0.13.15
 uv sync --locked --default-index https://pypi.org/simple --python 3.12
 uv lock --check --offline
 ```
 
-### 2. Download & Verify the Pinned Local ONNX Model (Required for L2 Semantic Cache)
+### 2. Download and verify the optional ONNX model
 
 The gateway starts cleanly even if local model files are absent (disabling L2 while preserving L1 and upstream generation). To enable L2 semantic caching and run the full ONNX test suite, download the pinned artifacts from `intfloat/multilingual-e5-small` at commit `ccc66d3bcd826f577e26b9a4072cc5fe3a7ad6a3` into the git-ignored `models/multilingual-e5-small/` directory and verify both SHA-256 digests:
 
@@ -95,31 +99,34 @@ Expected SHA-256 digests:
 - `model.onnx`: `ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665`
 - `tokenizer.json`: `0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39`
 
-### 3. Start PostgreSQL (pgvector) & Redis via Docker Compose
+### 3. Start PostgreSQL and Redis
 
 ```powershell
 docker compose -f compose.yaml -p aegisgate_local up -d --wait postgres redis
 uv run --locked --offline python -m infra.apply_migrations
 ```
 
-### 4. Provision a Tenant & API Key Locally
+### 4. Provision a tenant and API key
 
 API keys are never stored raw; only HMAC-SHA256 digests are persisted in `api_keys`.
 
 ```powershell
 $env:AEGISGATE_API_KEY_HMAC_SECRET = "replace-with-at-least-32-bytes-of-random-secret"
-# Insert a tenant row into PostgreSQL, then provision a key via scripts/provision_key.py:
-uv run --locked --offline python -m scripts.provision_key --tenant-id <TENANT_UUID>
+$tenantId = [guid]::NewGuid().ToString()
+docker compose -f compose.yaml -p aegisgate_local exec -T postgres psql -U aegisgate -d aegisgate -c "INSERT INTO tenants (id, name) VALUES ('$tenantId', 'local-dev');"
+uv run --locked --offline python -m scripts.provision_key --tenant-id $tenantId
 ```
 
-### 5. Run the Gateway
+### 5. Configure providers and start the gateway
+
+Set `GEMINI_API_KEY`, `GROQ_API_KEY`, and the [gateway configuration](#gateway-configuration) in the process environment. Use the tenant ID from the previous step and configure both adapters with a shared logical alias such as `chat`. Use the integration suite for a fully local setup with simulated upstreams.
 
 ```powershell
 # Start the ASGI server (uses Windows-compatible SelectorEventLoop via app.storage.run_async)
 uv run --locked --offline python -m app.main
 ```
 
-## Docker Compose Usage
+## Docker Compose
 
 `compose.yaml` defines no fixed `container_name`, so isolated projects can run side by side using `-p <project>` and port overrides. Before using the `app` profile, supply the runtime HMAC secret, both adapter credentials and a gateway configuration with matching `gemini_models` and `groq_models` logical aliases. Set `AEGISGATE_MODEL_DIR` to the pinned model directory for L2. Compose mounts it read-only. The app healthcheck probes `/health/ready` and requires configured authentication and providers.
 
@@ -134,7 +141,7 @@ docker compose -f compose.yaml -p aegisgate_app --profile app up -d --build --wa
 docker compose -f compose.yaml -p aegisgate_app --profile app down -v --remove-orphans
 ```
 
-## Environment Variables & Configuration
+### Gateway configuration
 
 See `.env.example` for the minimal default (`AEGISGATE_APP_NAME=AegisGate`). Never commit `.env` files or secrets.
 
@@ -150,10 +157,12 @@ See `.env.example` for the minimal default (`AEGISGATE_APP_NAME=AegisGate`). Nev
 | `AEGISGATE_TEST_MODEL_DIR` | `models/multilingual-e5-small` | Path to pinned local ONNX artifacts for tests |
 | `GEMINI_API_KEY`, `GROQ_API_KEY` | *(unset)* | Optional live provider credentials (unused in tests/benchmarks) |
 
-Minimal `AEGISGATE_GATEWAY_CONFIG` example:
+Set `AEGISGATE_GATEWAY_CONFIG` to a JSON object like the following. Substitute your tenant UUID and provider model IDs. The client sends the shared alias `chat`.
 
 ```json
 {
+  "gemini_models": {"chat": "<GEMINI_MODEL_ID>"},
+  "groq_models": {"chat": "<GROQ_MODEL_ID>"},
   "tenant_models": {
     "00000000-0000-0000-0000-000000000001": ["chat"]
   },
@@ -166,7 +175,7 @@ Minimal `AEGISGATE_GATEWAY_CONFIG` example:
 }
 ```
 
-## API Usage & `curl` Examples
+## API examples
 
 ```bash
 # Liveness (no auth, process only)
@@ -198,18 +207,9 @@ curl -s http://127.0.0.1:8000/metrics \
 
 Response headers include `X-Request-ID`, `X-Cache` (`HIT-L1`, `HIT-L2`, `MISS`, or `BYPASS`), and `X-Provider` when generated upstream. Errors follow `{ "error": { "code", "message", "request_id" } }` with controlled status codes (`401`, `422`, `429`, `503`, `504`) and no raw upstream bodies.
 
-## Security, Resilience & Cache Policies
+## Benchmark results
 
-- **Authentication & Isolation:** Tenant and key identity are resolved strictly server-side from HMAC-SHA256 digests with constant-time comparison; client tenant headers are not trusted. Cache keys are isolated by tenant and user scope. `/metrics` aggregates are scoped to the authenticated tenant.
-- **Atomic Rate Limiting:** Fixed-window Redis Lua script executes `INCR` + `PEXPIRE` atomically and fails closed (`503`) if Redis is unavailable.
-- **Resilience:** The monotonic ingress deadline (`12s` default) covers request parsing, security, cache, providers and best-effort metrics. The per-attempt timeout (`4s` default) is capped by the remaining budget, at most 1 primary retry on transient `5xx`/network/timeout, 1 fallback attempt, `429` cooldown skipping same-provider retries, and per-provider circuit breaker (`CLOSED -> OPEN -> HALF_OPEN` single probe). Deadline-capped timeouts do not trigger spurious retries or fallback.
-- **Cache Safety:** Default `BYPASS`. Exact L1 requires server allowlist match; semantic L2 requires curated single-turn FAQ intent allowlist + pre-ranking SQL filter (`tenant_id`, `user_scope`, `context_hash`, `embedding_revision`, `intent_id`, `expires_at`) + cosine similarity `>= 0.92`. Incomplete provider answers (`finish_reason != "stop"` or blank text) are never written to L1 or L2. Cache hits return `usage: null` and are never billed as new upstream tokens.
-
-- **Message order and metrics:** System messages form a leading block followed by at least one user or assistant message. `/metrics` returns tenant-scoped PostgreSQL summaries for the latest 24 hours. The service caps explicit summary windows at seven days, queries at two seconds and simultaneous summaries at two per gateway.
-
-## Measured Benchmark Results (Simulated Providers Only)
-
-Candidate `534a98f` ran on real FastAPI, PostgreSQL/pgvector, Redis and CPU ONNX, using deterministic Mock/Chaos providers with 25 ms primary and 40 ms fallback delays. The hardened Locust runner verifies the loopback listener before traffic and counts actual invocations of the simulated Mock/Chaos providers. These counts represent local mock execution and imply no live provider traffic. See the [validation report](docs/results/hardening/VALIDATION_REPORT.md) and [historical baseline](docs/results/V1_VALIDATION_REPORT.md).
+The validation run used real FastAPI, PostgreSQL/pgvector, Redis, and CPU ONNX, with deterministic Mock/Chaos providers configured for 25 ms primary and 40 ms fallback delays. Locust verifies the loopback target before sending traffic and counts actual invocations of the simulated providers. These measurements describe the local test setup. They do not measure the latency, throughput, or cost of commercial LLM APIs. See the [validation report](docs/results/hardening/VALIDATION_REPORT.md) and [historical baseline](docs/results/V1_VALIDATION_REPORT.md).
 
 | Run | Requests | p50 / p95 / p99 (ms) | RPS | Error | L1 / L2 HIT | Simulated provider dispatches | False HIT / expected HIT misses |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -225,19 +225,9 @@ Candidate `534a98f` ran on real FastAPI, PostgreSQL/pgvector, Redis and CPU ONNX
 
 The chaos run recorded 61 primary and 186 fallback dispatches. The quota run admitted 30 and returned HTTP 429 for 527 requests, with 30 dispatches. The 429 responses are included in the error rate. The separate 14-case semantic check recorded 6/8 correct hits, 2 false misses and 0/6 false hits on negative controls. See the [cold and warm timings](docs/results/hardening/raw/cold_start.json).
 
-## Opt-In Live Provider Adapter Smoke Tests (Separate from Benchmarks)
+## Testing and quality assurance
 
-Historical TASK-014 direct single-request opt-in smoke tests were executed against the real `GeminiProvider` and `GroqProvider` HTTP adapters (`cache=off`, no automatic retry/fallback, `simulated=false`, unknown pricing -> `estimated_cost=null`, verified secret-free metric records):
-
-| Provider Adapter | Model (`selected` -> `actual`) | Request Budget | `finish_reason` | Reply | Latency (ms) | Usage (`prompt` / `completion` / `total`) | Notes |
-|---|---|---|---|---|---:|---|---|
-| `GeminiProvider` | `gemini-2.5-flash` -> `gemini-3.5-flash-lite` | `max_tokens=32` | `stop` | `"OK"` | `1904.21` | `6 / 1 / 7` | Passed on first live request |
-| `GroqProvider` (attempt 1) | `openai/gpt-oss-20b` -> `openai/gpt-oss-20b` | `max_tokens=32` | `length` | `""` | `301.42` | `76 / 32 / 108` | Reasoning tokens filled the 32-token budget before visible output; incomplete response (excluded from cache by `is_cacheable_response`) |
-| `GroqProvider` (attempt 2) | `openai/gpt-oss-20b` -> `openai/gpt-oss-20b` | `max_tokens=256` | `stop` | `"OK"` | `325.28` | `76 / 41 / 117` | Passed with complete visible reply |
-
-> **Scope Distinction:** These single-request checks verify the **provider adapters and metric record builder directly** against live Gemini and Groq endpoints. They are **not** full live HTTP gateway load tests and are kept strictly separate from the simulated Locust benchmarks above.
-
-## Reproducing Tests & Benchmarks
+[CI run 49569640344](https://github.com/OsmanSincar/AegisGate/actions/runs/49569640344) passed lint, formatting, lockfile, and Compose checks. Python 3.11 and 3.12 each passed 247 tests with zero skips, including PostgreSQL/pgvector, Redis, real CPU ONNX inference, Locust, and authenticated chat in a built container.
 
 ```powershell
 # Full local CI suite (lock, Ruff lint/format, Compose config, 247 tests with zero skips)
@@ -257,12 +247,39 @@ uv run --locked --python 3.11 --isolated python -m pytest -q tests/test_health.p
 uv run --locked --offline python -m docs.results.hardening.reproduce
 ```
 
-## Known Limitations & Current Verification Status
+### Historical live adapter smoke tests
+
+Historical TASK-014 direct single-request opt-in smoke tests were executed against the real `GeminiProvider` and `GroqProvider` HTTP adapters (`cache=off`, no automatic retry/fallback, `simulated=false`, unknown pricing -> `estimated_cost=null`, verified secret-free metric records):
+
+| Provider Adapter | Model (`selected` -> `actual`) | Request Budget | `finish_reason` | Reply | Latency (ms) | Usage (`prompt` / `completion` / `total`) | Notes |
+|---|---|---|---|---|---:|---|---|
+| `GeminiProvider` | `gemini-2.5-flash` -> `gemini-3.5-flash-lite` | `max_tokens=32` | `stop` | `"OK"` | `1904.21` | `6 / 1 / 7` | Passed on first live request |
+| `GroqProvider` (attempt 1) | `openai/gpt-oss-20b` -> `openai/gpt-oss-20b` | `max_tokens=32` | `length` | `""` | `301.42` | `76 / 32 / 108` | Reasoning tokens filled the 32-token budget before visible output; incomplete response (excluded from cache by `is_cacheable_response`) |
+| `GroqProvider` (attempt 2) | `openai/gpt-oss-20b` -> `openai/gpt-oss-20b` | `max_tokens=256` | `stop` | `"OK"` | `325.28` | `76 / 41 / 117` | Passed with complete visible reply |
+
+> **Scope Distinction:** These single-request checks verify the **provider adapters and metric record builder directly** against live Gemini and Groq endpoints. They are **not** full live HTTP gateway load tests and are kept strictly separate from the simulated Locust benchmarks above.
+
+## Security considerations
+
+- **Authentication & Isolation:** Tenant and key identity are resolved strictly server-side from HMAC-SHA256 digests with constant-time comparison; client tenant headers are not trusted. Cache keys are isolated by tenant and user scope. `/metrics` aggregates are scoped to the authenticated tenant.
+- **Atomic Rate Limiting:** Fixed-window Redis Lua script executes `INCR` + `PEXPIRE` atomically and fails closed (`503`) if Redis is unavailable.
+- **Resilience:** The monotonic ingress deadline (`12s` default) covers request parsing, security, cache, providers and best-effort metrics. The per-attempt timeout (four seconds by default) is capped by the remaining budget. The router permits one primary retry for eligible transient errors and one fallback attempt. HTTP `429` triggers a cooldown and skips retries on the same provider. A half-open circuit breaker allows a single probe.
+- **Cache Safety:** Default `BYPASS`. Exact L1 requires server allowlist match; semantic L2 requires curated single-turn FAQ intent allowlist + pre-ranking SQL filter (`tenant_id`, `user_scope`, `context_hash`, `embedding_revision`, `intent_id`, `expires_at`) + cosine similarity `>= 0.92`. Incomplete provider answers (`finish_reason != "stop"` or blank text) are never written to L1 or L2. Cache hits return `usage: null` and are never billed as new upstream tokens.
+
+- **Message order and metrics:** System messages form a leading block followed by at least one user or assistant message. `/metrics` returns tenant-scoped PostgreSQL summaries for the latest 24 hours. The service caps explicit summary windows at seven days, queries at two seconds and simultaneous summaries at two per gateway.
+- **Deployment:** Supply secrets through runtime configuration and terminate TLS before exposing the gateway beyond a trusted local network. See the [API contracts](docs/CONTRACTS.md) and [release audit](docs/AUDIT_V1.md).
+
+## Known limitations
 
 - **Single-Worker Breaker State:** Circuit breaker state is in-process (`app/resilience/breaker.py`); multi-worker breaker consistency is not claimed in V1.
 - **V1 Scope Boundaries:** No streaming (`stream=true` rejected with `422`), tool calling, multimodal inputs, cross-encoder/NLI reranking, Grafana/UI dashboard, or intelligent model routing (deferred to V2).
 - **Semantic cache boundaries:** The separate 14-case semantic check recorded 6/8 correct hits, 2 false misses and 0/6 false hits on negative controls. The tested queries are curated.
-- **Current Verification Status:**
-  - **Release candidate:** Local CI on `534a98f` passed 246 tests with zero skips. Release candidate `dcae339` passed lint, format, lock, Compose and the Python 3.11/3.12 integration matrix in [GitHub Actions CI](https://github.com/OsmanSincar/AegisGate/actions/runs/49568457868). Public release requires a separate owner decision.
-  - **Live Provider Adapter Smoke Tests:** Verified via single opt-in requests directly against `GeminiProvider` and `GroqProvider` (see table above). Full end-to-end live-provider HTTP gateway traffic and live failover were not load-tested.
-  - **Simulated Benchmarks Only:** All Locust throughput/latency tables reflect local deterministic Mock/Chaos providers (`simulated=true`), not live upstream API performance.
+- **Live coverage:** Historical direct adapter smoke tests verified individual Gemini and Groq requests. The gateway and its failover have not been load-tested against live upstream providers.
+
+## Roadmap
+
+All 18 V1 tasks are complete. The [roadmap](docs/ROADMAP.md) tracks V1.1 pricing-provenance work (V1-A09), including retention of the source and effective date of historical estimates.
+
+## License
+
+AegisGate source code is available under the [MIT License](LICENSE). Third-party dependencies and model artifacts retain their respective licenses.

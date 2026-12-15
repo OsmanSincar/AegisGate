@@ -1,6 +1,7 @@
 from redis.asyncio import Redis
 
 from app.storage.config import StorageConfig
+from app.storage.postgres import _StorageCleanup, _StorageLifecycle
 
 
 class RedisStore:
@@ -9,43 +10,53 @@ class RedisStore:
     def __init__(self, config: StorageConfig) -> None:
         self._config = config
         self._client: Redis | None = None
+        self._ready = False
+        self._lifecycle = _StorageLifecycle()
 
     @property
     def is_open(self) -> bool:
-        return self._client is not None
+        return self._ready and not self._lifecycle.closing
 
     @property
     def client(self) -> Redis:
-        if self._client is None:
+        if not self.is_open or self._client is None:
             raise RuntimeError("Redis store is not open")
         return self._client
 
     async def open(self) -> None:
+        await self._lifecycle.start(
+            self._open_client, self._close_client, ready=lambda: self.is_open
+        )
+
+    async def _open_client(self) -> None:
         if self._client is not None:
-            return
+            await _StorageCleanup().run(self._close_client)
         client: Redis = Redis.from_url(
             self._config.redis_url,
             socket_connect_timeout=self._config.connect_timeout_s,
             socket_timeout=self._config.connect_timeout_s,
             decode_responses=False,
         )
-        try:
-            await client.ping()  # type: ignore[misc]
-        except Exception:
-            await client.aclose()
-            raise
         self._client = client
+        await client.ping()  # type: ignore[misc]
+        self._ready = True
 
     async def close(self) -> None:
-        if self._client is not None:
-            client = self._client
-            self._client = None
+        await self._lifecycle.stop(self._close_client)
+
+    async def _close_client(self) -> None:
+        self._ready = False
+        client = self._client
+        if client is not None:
+            # Redis bounds each connection's disconnect using the configured
+            # socket connect timeout and joins the disconnects in its pool.
             await client.aclose()
+            self._client = None
 
     async def check_ready(self) -> bool:
-        if self._client is None:
+        if not self.is_open:
             return False
-        pong = await self._client.ping()  # type: ignore[misc]
+        pong = await self.client.ping()  # type: ignore[misc]
         return bool(pong)
 
     async def set_with_ttl(

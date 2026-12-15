@@ -4,7 +4,7 @@ from pathlib import Path
 
 from app.storage.config import DEFAULT_MIGRATIONS_DIR, StorageConfig
 from app.storage.migrations import MigrationReport, apply_migrations
-from app.storage.postgres import PostgresPool
+from app.storage.postgres import PostgresPool, _StorageLifecycle
 from app.storage.readiness import ReadinessStatus, check_readiness
 from app.storage.redis import RedisStore
 
@@ -16,6 +16,7 @@ class StorageManager:
         self.config = StorageConfig.from_env() if config is None else config
         self.postgres = PostgresPool(self.config)
         self.redis = RedisStore(self.config)
+        self._lifecycle = _StorageLifecycle()
 
     async def startup(
         self,
@@ -23,8 +24,8 @@ class StorageManager:
         run_migrations: bool = False,
         migrations_dir: Path = DEFAULT_MIGRATIONS_DIR,
     ) -> MigrationReport | None:
-        await self.postgres.open()
-        try:
+        async def startup_stores() -> MigrationReport | None:
+            await self.postgres.open()
             await self.redis.open()
             if run_migrations:
                 return await apply_migrations(
@@ -32,11 +33,19 @@ class StorageManager:
                     migrations_dir=migrations_dir,
                 )
             return None
-        except Exception:
-            await self.shutdown()
-            raise
+
+        return await self._lifecycle.start(
+            startup_stores,
+            self._shutdown_stores,
+            ready=lambda: (
+                not run_migrations and self.postgres.is_open and self.redis.is_open
+            ),
+        )
 
     async def shutdown(self) -> None:
+        await self._lifecycle.stop(self._shutdown_stores)
+
+    async def _shutdown_stores(self) -> None:
         try:
             await self.redis.close()
         finally:

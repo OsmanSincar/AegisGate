@@ -498,3 +498,24 @@ def test_early_provider_timeout_within_deadline_capped_attempt_still_retries_and
     assert primary.budgets == pytest.approx([1.0, 0.9])
     assert fallback.budgets == pytest.approx([0.8])
     assert clock.now == pytest.approx(0.3)
+
+
+def test_ingress_budget_shrinks_across_retry_and_fallback() -> None:
+    clock = Clock()
+    primary = RecordingMock(
+        MockStep(MockOutcome.HTTP_500, delay_s=0.25),
+        MockStep(MockOutcome.HTTP_500, delay_s=0.25),
+        sleep=clock.sleep,
+        name="primary",
+    )
+    fallback = RecordingMock(
+        MockStep(delay_s=0.125), sleep=clock.sleep, name="fallback"
+    )
+    router = Router(primary, fallback, total_timeout_s=10, clock=clock)
+
+    result = asyncio.run(router.generate_with_attempts(REQUEST, remaining_s=0.75))
+
+    assert result.response.provider == "fallback"
+    assert result.attempts == 3
+    assert primary.budgets == [0.75, 0.50]
+    assert fallback.budgets == [0.25]

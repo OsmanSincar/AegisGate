@@ -24,7 +24,7 @@ Public release is on hold following the [final audit of `cf84ae9`](AUDIT_V1.md).
 
 | ID | Task | Preferred agent | Dependencies | Status |
 |---|---|---|---|---|
-| 015 | Benchmark Safety & Accuracy | Codex | 010,012,013 | READY |
+| 015 | Benchmark Safety & Accuracy | Codex | 010,012,013 | DONE |
 | 016 | Runtime & Metrics Hardening | Codex | 002,004,005,009,010 | READY |
 | 017 | Deployment & Provider Correctness | Codex | 006,010,011,016 | BLOCKED |
 | 018 | Final Revalidation | Codex | 015,016,017 | BLOCKED |

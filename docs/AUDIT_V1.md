@@ -12,6 +12,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. The guard checks a loopback address and the benchmark process environment. The target process can be configured independently with real providers, so load can incur provider traffic and costs.
 - Reproduction and evidence. The guard accepted a loopback target with a clean caller environment. The configuration gap was demonstrated without sending live traffic. Provider calls and resulting costs are conditional impacts.
 - Resolution in TASK-015. Load only an isolated gateway created with known deterministic Mock/Chaos providers under harness control. Missing proof of mock mode must stop the run before any workload requests.
+- Status — **RESOLVED IN CODE (TASK-015, `438d2a2` merged at `dc06e69`; pending TASK-018 final revalidation).** `run_benchmark` enforces `verify_harness_target` against a running `HarnessTargetProtocol` bound to `CountingMockProvider` instances and `DispatchTracker`, refusing arbitrary URLs, standalone Locust targets, and live-configured environments with zero requests sent.
 
 ### V1-A02 — Metrics endpoint materializes unbounded tenant history
 
@@ -49,6 +50,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. Dispatches are inferred from HTTP/cache status. A pre-provider 401 counts as a dispatch and retry plus fallback can count as one. The negative semantic case counter only sees HIT-L2, so it misses an incorrect answer later served from L1 after promotion. These figures can misstate savings and correctness.
 - Reproduction and evidence. A synthetic 401 with zero provider calls reported one upstream call. Inspection confirmed the HIT-L2-only filter. No false answer from the existing real ONNX fixture was demonstrated by this finding.
 - Resolution in TASK-015. Count actual provider dispatches and evaluate workload answers against deterministic expectations on each cache layer. Regenerate performance evidence in TASK-018.
+- Status — **RESOLVED IN CODE (TASK-015, `438d2a2` merged at `dc06e69`; pending TASK-018 benchmark regeneration and final revalidation).** `CountingMockProvider` + `DispatchTracker` record exact provider-entry dispatches keyed by `X-Request-ID` (separating warmup, excluding unrelated traffic, counting retries/fallbacks, reporting 0 for 401/429/cache hits/breaker skips, and failing closed on missing evidence), and `evaluate_cache_correctness` attributes `correct_hits_by_layer` and `false_hits_by_layer` across both `HIT-L1` and `HIT-L2`. Historical numbers at `cf84ae9` remain untouched until TASK-018.
 
 ### V1-A07 — Startup cancellation can leak provisional storage resources
 

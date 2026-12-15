@@ -1,5 +1,5 @@
 # TASK-015 — Benchmark Safety & Accuracy
-Status: REVIEW | Preferred agent: Codex | Dependencies: 010,012,013
+Status: DONE | Preferred agent: Codex | Dependencies: 010,012,013
 
 ## Scope
 Resolve V1-A01 and V1-A06 in [the audit](../docs/AUDIT_V1.md). Exercise the integrated gateway over HTTP with deterministic Mock/Chaos providers. Keep benchmark work isolated from production runtime and TASK-016.
@@ -31,6 +31,7 @@ Resolve V1-A01 and V1-A06 in [the audit](../docs/AUDIT_V1.md). Exercise the inte
 - `uv run --locked --offline ruff check app tests infra scripts` — exit 0, 0 violations.
 - `uv run --locked --offline ruff format --check app tests infra scripts` — exit 0, 74 files already formatted.
 - `uv lock --check --offline` — exit 0, 78 packages resolved.
-- Commit — recorded on `task/015-benchmark-hardening` HEAD (see branch log).
+- Commit — `438d2a2` on `task/015-benchmark-hardening`, merged into `main` at `dc06e69`.
+- Post-merge verification on `main` (`dc06e69`) — `scripts/ci_check.ps1 -PythonVersion 3.12 -Offline` passed (`196 passed in 108.90s`, `skipped=0`, `failures=0`, `errors=0`), `ruff check app tests infra scripts` (0 violations), `ruff format --check app tests infra scripts` (74 files formatted), `uv lock --check --offline` (78 packages resolved).
 - Blockers — none. Historical raw benchmark results under `docs/results/` were left untouched (regeneration scoped to TASK-018).
-- Next action — Owner review and merge `task/015-benchmark-hardening` into `main`, then update `docs/STATUS.md` and `docs/ROADMAP.md`.
+- Next action — Closed (`DONE`); `V1-A01` and `V1-A06` resolved in code, awaiting TASK-018 final revalidation and benchmark regeneration.

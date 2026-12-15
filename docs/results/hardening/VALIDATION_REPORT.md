@@ -1,6 +1,6 @@
 # V1 hardening validation
 
-Implementation and measurement baseline `534a98fc457e3dfb15ad97108bdfe2757453136d`. All eight original HIGH and MEDIUM findings passed local revalidation. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold.
+Implementation and measurement baseline `534a98fc457e3dfb15ad97108bdfe2757453136d`. All eight original HIGH and MEDIUM findings passed local revalidation. Release candidate `dcae339` passed lint, format, lock, Compose and the Python 3.11/3.12 integration matrix in [GitHub Actions CI](https://github.com/OsmanSincar/AegisGate/actions/runs/49568457868). Public release requires a separate owner decision.
 
 ## Audit evidence
 

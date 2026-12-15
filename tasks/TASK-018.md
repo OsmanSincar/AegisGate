@@ -1,5 +1,5 @@
 # TASK-018 — Final Revalidation
-Status: REVIEW | Preferred agent: Codex | Dependencies: 015,016,017
+Status: DONE | Preferred agent: Codex | Dependencies: 015,016,017
 
 ## Scope
 Independently verify integrated fixes for V1-A01 through V1-A08 in [the audit](../docs/AUDIT_V1.md). Reproduce benchmarks and validate release documentation and CI. V1-A09 remains V1.1 technical debt.
@@ -21,5 +21,11 @@ Independently verify integrated fixes for V1-A01 through V1-A08 in [the audit](.
 - Branch `task/018-final-revalidation`, advanced from `7897f46` to candidate `534a98f` after TASK-015's listener binding fix `e39c8cd` merged.
 - Verified V1-A01–A08 with the local reproduction matrix in [the validation report](../docs/results/hardening/VALIDATION_REPORT.md). Corrected reports, separate raw data and a reproduction script are in [hardening results](../docs/results/hardening/). Baseline raw files and V1-A09 technical debt are preserved.
 - `scripts/ci_check.ps1 -PythonVersion 3.12 -Offline` returned 0. 246 passed in 162.62 s, zero skipped, failed or errored. Ruff, format, Compose, lock, pinned hashes and the Git history pattern scan passed.
-- Release candidate — The owner accepted the local evidence. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold.
-- Next action — Verify the remote checks on the main merge commit before marking DONE. No live provider calls were made.
+- Release candidate — The owner accepted the local evidence. Release candidate `dcae339` passed lint, format, lock, Compose and the Python 3.11/3.12 integration matrix in [GitHub Actions CI](https://github.com/OsmanSincar/AegisGate/actions/runs/49568457868). Public release requires a separate owner decision. Both Python jobs reported 247 tests, with zero skips, failures or errors.
+- Next action — The owner decides publication after CI also verifies this status commit. No live provider calls were made.
+
+### Python 3.11 CI follow-up
+
+- [Run 49565655987](https://github.com/OsmanSincar/AegisGate/actions/runs/49565655987) returned the expected HTTP 504 but exhausted the best-effort metrics budget before a row could be recorded. The former test required that row.
+- Test-only fix `dcae339` keeps the 50 ms budget and uses a controlled monotonic clock. One case checks PostgreSQL persistence. The other exhausts the budget in a stalled writer and checks cancellation, no row and exactly one drop. Both cases assert HTTP 504 and exactly one provider attempt.
+- Targeted regression run passed 14 tests. Full local CI passed 247 tests with zero skipped, failures or errors. The runtime code, providers and benchmark data are unchanged.

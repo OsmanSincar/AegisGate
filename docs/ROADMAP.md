@@ -27,9 +27,9 @@ Public release is on hold following the [final audit of `cf84ae9`](AUDIT_V1.md).
 | 015 | Benchmark Safety & Accuracy | Codex | 010,012,013 | DONE |
 | 016 | Runtime & Metrics Hardening | Codex | 002,004,005,009,010 | DONE |
 | 017 | Deployment & Provider Correctness | Codex | 006,010,011,016 | DONE |
-| 018 | Final Revalidation | Codex | 015,016,017 | READY |
+| 018 | Final Revalidation | Codex | 015,016,017 | DONE |
 
-TASK-015, TASK-016 and TASK-017 are merged. TASK-018 is ready for assignment and owns release-facing contract and results updates. The repository remains private pending independent revalidation and explicit owner approval.
+TASK-015 through TASK-018 are complete. V1-A01 through V1-A08 passed revalidation. The repository remains private pending an explicit publication decision.
 
 ## V1.1 technical debt
 

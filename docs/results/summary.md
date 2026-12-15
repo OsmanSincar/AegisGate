@@ -20,4 +20,4 @@ The local CI result was 246 passed in 162.62 s, zero skipped, failed or errored.
 
 The chaos run recorded 61 primary and 186 fallback dispatches. The quota run admitted 30 and returned HTTP 429 for 527 requests, with 30 dispatches. The separate 14-case semantic check recorded 6/8 correct hits, 2 false misses and 0/6 false hits on negative controls.
 
-The load used deterministic Mock/Chaos providers. Dispatch counts are actual invocations of those simulated providers. These are local performance measurements. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold.
+The load used deterministic Mock/Chaos providers. Dispatch counts are actual invocations of those simulated providers. These are local performance measurements. Release candidate `dcae339` passed lint, format, lock, Compose and the Python 3.11/3.12 integration matrix in [GitHub Actions CI](https://github.com/OsmanSincar/AegisGate/actions/runs/49568457868). Public release requires a separate owner decision.

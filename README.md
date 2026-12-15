@@ -240,7 +240,7 @@ Historical TASK-014 direct single-request opt-in smoke tests were executed again
 ## Reproducing Tests & Benchmarks
 
 ```powershell
-# Full local CI suite (lock, Ruff lint/format, Compose config, 246 tests with zero skips)
+# Full local CI suite (lock, Ruff lint/format, Compose config, 247 tests with zero skips)
 $env:AEGISGATE_TEST_MODEL_DIR = "models/multilingual-e5-small"
 .\scripts\ci_check.ps1 -PythonVersion 3.12 -Offline
 
@@ -263,6 +263,6 @@ uv run --locked --offline python -m docs.results.hardening.reproduce
 - **V1 Scope Boundaries:** No streaming (`stream=true` rejected with `422`), tool calling, multimodal inputs, cross-encoder/NLI reranking, Grafana/UI dashboard, or intelligent model routing (deferred to V2).
 - **Semantic cache boundaries:** The separate 14-case semantic check recorded 6/8 correct hits, 2 false misses and 0/6 false hits on negative controls. The tested queries are curated.
 - **Current Verification Status:**
-  - **Release candidate:** Local CI on `534a98f` passed 246 tests with zero skips. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold.
+  - **Release candidate:** Local CI on `534a98f` passed 246 tests with zero skips. Release candidate `dcae339` passed lint, format, lock, Compose and the Python 3.11/3.12 integration matrix in [GitHub Actions CI](https://github.com/OsmanSincar/AegisGate/actions/runs/49568457868). Public release requires a separate owner decision.
   - **Live Provider Adapter Smoke Tests:** Verified via single opt-in requests directly against `GeminiProvider` and `GroqProvider` (see table above). Full end-to-end live-provider HTTP gateway traffic and live failover were not load-tested.
   - **Simulated Benchmarks Only:** All Locust throughput/latency tables reflect local deterministic Mock/Chaos providers (`simulated=true`), not live upstream API performance.

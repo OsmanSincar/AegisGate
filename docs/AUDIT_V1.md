@@ -12,7 +12,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. The guard checks a loopback address and the benchmark process environment. The target process can be configured independently with real providers, so load can incur provider traffic and costs.
 - Reproduction and evidence. The guard accepted a loopback target with a clean caller environment. The configuration gap was demonstrated without sending live traffic. Provider calls and resulting costs are conditional impacts.
 - Resolution in TASK-015. Load only an isolated gateway created with known deterministic Mock/Chaos providers under harness control. Missing proof of mock mode must stop the run before any workload requests.
-- Status — **VERIFIED on `534a98f` (local).** Registry-backed sessions bind the HMAC to the actual listener origin and the worker's separate challenge. All former bypass controls and the cross-port relay sent zero POSTs. Redirects and environment proxies were ignored for both phases.
+- Status — **VERIFIED.** Local evidence on `534a98f`. Registry-backed sessions bind the HMAC to the actual listener origin and the worker's separate challenge. All former bypass controls and the cross-port relay sent zero POSTs. Redirects and environment proxies were ignored for both phases.
 
 ### V1-A02 — Metrics endpoint materializes unbounded tenant history
 
@@ -20,7 +20,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. An authenticated client can request the aggregate without a bounded time range. PostgreSQL returns every matching row, and Python materializes and sorts the history on the event loop. Latency and memory grow with the history and concurrent queries.
 - Reproduction and evidence. A synthetic cursor at 10,000 rows confirmed complete materialization. Service degradation under load is a risk inferred from the behavior. No crash was observed.
 - Resolution in TASK-016. Enforce a server-side time window and resource limits. Aggregate in PostgreSQL with tenant predicates and preserve the documented metric semantics.
-- Status — **VERIFIED on `534a98f` (local).** Real PostgreSQL checks covered tenant isolation, 10,001 in-window records, the maximum window, query timeout and concurrency recovery.
+- Status — **VERIFIED.** Local evidence on `534a98f`. Real PostgreSQL checks covered tenant isolation, 10,001 in-window records, the maximum window, query timeout and concurrency recovery.
 
 ### V1-A03 — Documented Compose gateway lacks runtime inputs
 
@@ -28,7 +28,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. The app profile omits authentication and provider configuration and an ONNX model mount. Passing liveness does not establish that authenticated chat is ready to serve. The documented profile can appear healthy with chat unavailable or L2 disabled.
 - Reproduction and evidence. `docker compose --profile app config --format json` with fixture inputs showed only the app name, database DSN and Redis URL in the gateway environment and no gateway volume. CI covered Compose configuration and host-side service fixtures without an authenticated chat smoke test against the built gateway container.
 - Resolution in TASK-017. Wire runtime inputs securely and require an authenticated chat smoke test through the built gateway container. Update the public setup instructions in TASK-018.
-- Status — **VERIFIED on `534a98f` (local).** The built Compose gateway passed authenticated chat and cache smoke with isolated fixture upstreams. The model mount was read-only and the image contained no credentials or model assets.
+- Status — **VERIFIED.** Local evidence on `534a98f`. The built Compose gateway passed authenticated chat and cache smoke with isolated fixture upstreams. The model mount was read-only and the image contained no credentials or model assets.
 
 ## MEDIUM
 
@@ -38,7 +38,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. The Router starts a monotonic budget when it begins upstream work. Request body handling, authentication, cache and metrics are outside that budget, so client latency can exceed the advertised limit.
 - Reproduction and evidence. An ASGI test with authentication delayed 120 ms and a 30 ms Router budget returned HTTP 200 after roughly 141 ms. The existing Router deadline retained its intended upstream scope.
 - Resolution in TASK-016. Start the deadline at ingress, propagate the remaining time, and ensure retries, fallback, cancellation and deadline error mapping remain bounded. Align the release documentation in TASK-018.
-- Status — **VERIFIED on `534a98f` (local).** The original 120 ms authentication stall with a 30 ms ingress deadline returned 504 in 28.55 ms and recorded zero dispatches. Stage-stall and cancellation tests passed.
+- Status — **VERIFIED.** Local evidence on `534a98f`. The original 120 ms authentication stall with a 30 ms ingress deadline returned 504 in 28.55 ms and recorded zero dispatches. Stage-stall and cancellation tests passed.
 
 ### V1-A05 — Gemini thinking tokens are omitted from estimated cost
 
@@ -46,7 +46,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. Gemini candidate output tokens are mapped to completion tokens, and pricing uses that count without its billable thinking tokens. Estimates undercount output charges when thinking is reported.
 - Reproduction and evidence. HTTPX MockTransport supplied 10 prompt, 5 candidate, 20 thinking and 35 total tokens. At fixture rates of $1 input and $2 output per million, the estimator returned $0.00002000 instead of $0.00006000. Gemini lists thinking in output pricing. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)
 - Resolution in TASK-017. Track billable output separately while preserving public usage semantics. Preserve null when required pricing inputs are unknown.
-- Status — **VERIFIED on `534a98f` (local).** The original thinking fixture produced USD 0.00006000 at fixture rates and retained public usage 10/5/35. Malformed billable counts left cost unknown.
+- Status — **VERIFIED.** Local evidence on `534a98f`. The original thinking fixture produced USD 0.00006000 at fixture rates and retained public usage 10/5/35. Malformed billable counts left cost unknown.
 
 ### V1-A06 — Benchmark dispatch and false-hit figures measure the wrong events
 
@@ -54,7 +54,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. Dispatches are inferred from HTTP/cache status. A pre-provider 401 counts as a dispatch and retry plus fallback can count as one. The negative semantic case counter only sees HIT-L2, so it misses an incorrect answer later served from L1 after promotion. These figures can misstate savings and correctness.
 - Reproduction and evidence. A synthetic 401 with zero provider calls reported one upstream call. Inspection confirmed the HIT-L2-only filter. No false answer from the existing real ONNX fixture was demonstrated by this finding.
 - Resolution in TASK-015. Count actual provider dispatches and evaluate workload answers against deterministic expectations on each cache layer. Regenerate performance evidence in TASK-018.
-- Status — **VERIFIED on `534a98f` (local).** The 401 control dispatched zero times. Provider entry counts included retry and fallback, and tests attributed wrong results to both L2 and promoted L1. The regenerated raw reports use actual dispatch counts.
+- Status — **VERIFIED.** Local evidence on `534a98f`. The 401 control dispatched zero times. Provider entry counts included retry and fallback, and tests attributed wrong results to both L2 and promoted L1. The regenerated raw reports use actual dispatch counts.
 
 ### V1-A07 — Startup cancellation can leak provisional storage resources
 
@@ -62,7 +62,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. Startup awaits open/ping before registering ownership, and `except Exception` misses `asyncio.CancelledError`. Shutdown can lose access to a provisional pool or client and leave resources open on interrupted startup.
 - Reproduction and evidence. Controlled stubs blocked open/ping. Cancelling startup and calling outer shutdown left both provisional closer call counts at zero.
 - Resolution in TASK-016. Establish ownership before cancellable work or close provisional handles on every exit. Propagate cancellation and verify close-once behavior.
-- Status — **VERIFIED on `534a98f` (local).** Sixteen lifecycle tests passed. Real PostgreSQL and Redis connections closed after repeated cancellation, startup/shutdown overlap and cleanup retries.
+- Status — **VERIFIED.** Local evidence on `534a98f`. Sixteen lifecycle tests passed. Real PostgreSQL and Redis connections closed after repeated cancellation, startup/shutdown overlap and cleanup retries.
 
 ### V1-A08 — Interleaved system messages have inconsistent provider semantics
 
@@ -70,7 +70,7 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 - Root cause and impact. Gemini lifts all system messages into a top-level instruction, whereas Groq preserves the sequence. Accepted conversations with interleaved system messages can carry different instructions after fallback.
 - Reproduction and evidence. An interleaved sequence sent to both adapters via MockTransport produced different instruction placement in the captured wire payloads. No live model output was tested.
 - Resolution in TASK-017. Enforce a shared canonical sequence, with leading system messages only. Verify the same accepted input and rejection rule across both adapters and document the contract in TASK-018.
-- Status — **VERIFIED on `534a98f` (local).** Both adapters rejected interleaved system messages before dispatch and preserved the order of leading instructions during mocked fallback. The container rejected invalid message order with HTTP 422.
+- Status — **VERIFIED.** Local evidence on `534a98f`. Both adapters rejected interleaved system messages before dispatch and preserved the order of leading instructions during mocked fallback. The container rejected invalid message order with HTTP 422.
 
 ## LOW — V1.1 technical debt
 
@@ -83,4 +83,4 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 
 ## Release gate
 
-V1-A01 through V1-A08 passed local revalidation on `534a98f`. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold. The release also requires explicit owner approval. The historical benchmark files remain available alongside the [corrected results](results/hardening/VALIDATION_REPORT.md). V1-A09 remains V1.1 technical debt.
+V1-A01 through V1-A08 passed local revalidation on `534a98f`. Release candidate `dcae339` passed lint, format, lock, Compose and the Python 3.11/3.12 integration matrix in [GitHub Actions CI](https://github.com/OsmanSincar/AegisGate/actions/runs/49568457868). Public release requires a separate owner decision. The release also requires explicit owner approval. The historical benchmark files remain available alongside the [corrected results](results/hardening/VALIDATION_REPORT.md). V1-A09 remains V1.1 technical debt.

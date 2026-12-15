@@ -21,6 +21,8 @@ from app.providers import (
     MockOutcome,
     MockProvider,
     MockStep,
+    ProviderError,
+    ProviderErrorKind,
     ProviderMessage,
     ProviderRequest,
     ProviderUsage,
@@ -503,12 +505,11 @@ def test_concurrent_tenant_quota_and_retry_after(
 
 
 @pytest.mark.parametrize(
-    ("primary", "fallback", "total", "statuses", "attempt_counts", "kinds"),
+    ("primary", "fallback", "statuses", "attempt_counts", "kinds"),
     [
         (
             (MockStep(MockOutcome.HTTP_500),) * 2,
             (MockStep(text="fallback"),),
-            12,
             (200,),
             (3,),
             ("upstream_5xx", "upstream_5xx", None),
@@ -516,7 +517,6 @@ def test_concurrent_tenant_quota_and_retry_after(
         (
             (MockStep(MockOutcome.HTTP_429, retry_after_seconds=60),),
             (MockStep(), MockStep()),
-            12,
             (200, 200),
             (2, 1),
             ("rate_limit", None),
@@ -524,7 +524,6 @@ def test_concurrent_tenant_quota_and_retry_after(
         (
             (MockStep(MockOutcome.TIMEOUT),) * 2,
             (MockStep(),),
-            12,
             (200,),
             (3,),
             ("timeout", "timeout", None),
@@ -532,20 +531,17 @@ def test_concurrent_tenant_quota_and_retry_after(
         (
             (MockStep(MockOutcome.HTTP_500),) * 2,
             (MockStep(MockOutcome.HTTP_500),),
-            12,
             (503,),
             (3,),
             ("upstream_5xx",) * 3,
         ),
-        ((MockStep(delay_s=1),), (), 0.05, (504,), (1,), ("timeout",)),
     ],
-    ids=["retry-fallback", "429-cooldown", "timeout-fallback", "503", "504"],
+    ids=["retry-fallback", "429-cooldown", "timeout-fallback", "503"],
 )
 def test_resilience_records_actual_attempts_and_safe_statuses(
     isolated_storage_config: StorageConfig,
     primary,
     fallback,
-    total,
     statuses,
     attempt_counts,
     kinds,
@@ -555,7 +551,6 @@ def test_resilience_records_actual_attempts_and_safe_statuses(
             isolated_storage_config,
             primary_steps=primary,
             fallback_steps=fallback,
-            total_timeout_s=total,
         ) as gateway:
             first = None
             for status, attempts in zip(statuses, attempt_counts, strict=True):
@@ -564,13 +559,7 @@ def test_resilience_records_actual_attempts_and_safe_statuses(
                 if status == 200:
                     assert result.headers["X-Provider"] == "chaos-fallback"
                 else:
-                    _error(
-                        result,
-                        status,
-                        "deadline_exceeded"
-                        if status == 504
-                        else "upstream_unavailable",
-                    )
+                    _error(result, status, "upstream_unavailable")
                 records = await gateway.services.metrics.list_tenant_records(
                     gateway.tenants[0]
                 )
@@ -589,6 +578,73 @@ def test_resilience_records_actual_attempts_and_safe_statuses(
                 tuple(attempt.error_kind for attempt in first.provider_attempts)
                 == kinds
             )
+
+    run_async(run())
+
+
+@pytest.mark.parametrize("stall_metrics", [False, True], ids=["persisted", "dropped"])
+def test_deadline_attempt_metrics_use_only_the_remaining_budget(
+    isolated_storage_config: StorageConfig, stall_metrics: bool
+) -> None:
+    async def run() -> None:
+        budget_s = 0.05
+        async with _gateway(
+            isolated_storage_config, total_timeout_s=budget_s
+        ) as gateway:
+            services = gateway.services
+            upstream = services.upstream
+            assert upstream is not None
+            now = 0.0
+            cancelled = asyncio.Event()
+
+            def clock() -> float:
+                return now
+
+            async def time_out(*args, timeout_s: float) -> None:
+                nonlocal now
+                now += timeout_s
+                raise ProviderError(ProviderErrorKind.TIMEOUT, retryable=True)
+
+            async def stall_write(metric) -> None:
+                nonlocal now
+                now = budget_s
+                try:
+                    await asyncio.Future()
+                finally:
+                    cancelled.set()
+
+            # Advance time at the provider and write boundaries so CI scheduling
+            # cannot consume the telemetry budget in the successful-write case.
+            with (
+                patch("app.api.routes.perf_counter", clock),
+                patch.object(upstream, "_clock", clock),
+                patch.object(gateway.primary, "side_effect", time_out),
+                patch.object(
+                    services.metrics,
+                    "record",
+                    wraps=services.metrics.record,
+                    side_effect=stall_write if stall_metrics else None,
+                ) as record,
+            ):
+                response = await asyncio.wait_for(gateway.chat(), timeout=3)
+                if stall_metrics:
+                    await asyncio.wait_for(cancelled.wait(), timeout=2)
+
+            _error(response, 504, "deadline_exceeded")
+            gateway.primary.assert_awaited_once()
+            gateway.fallback.assert_not_awaited()
+            record.assert_awaited_once()
+            (metric,) = record.await_args.args
+            assert metric.request_id == response.headers["X-Request-ID"]
+            assert metric.status == 504
+            assert metric.simulated and metric.estimated_cost is None
+            assert tuple(a.error_kind for a in metric.provider_attempts) == ("timeout",)
+
+            tenant = gateway.tenants[0]
+            assert services.metrics.dropped_count == int(stall_metrics)
+            assert services.metrics_drops.get(tenant, 0) == int(stall_metrics)
+            records = await services.metrics.list_tenant_records(tenant)
+            assert records == ([] if stall_metrics else [metric])
 
     run_async(run())
 

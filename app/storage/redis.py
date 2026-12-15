@@ -1,9 +1,7 @@
-from asyncio import CancelledError
-
 from redis.asyncio import Redis
 
 from app.storage.config import StorageConfig
-from app.storage.postgres import _StorageCleanup
+from app.storage.postgres import _StorageCleanup, _StorageLifecycle
 
 
 class RedisStore:
@@ -13,23 +11,26 @@ class RedisStore:
         self._config = config
         self._client: Redis | None = None
         self._ready = False
-        self._cleanup = _StorageCleanup()
+        self._lifecycle = _StorageLifecycle()
 
     @property
     def is_open(self) -> bool:
-        return self._ready
+        return self._ready and not self._lifecycle.closing
 
     @property
     def client(self) -> Redis:
-        if not self._ready or self._client is None:
+        if not self.is_open or self._client is None:
             raise RuntimeError("Redis store is not open")
         return self._client
 
     async def open(self) -> None:
-        if self.is_open:
-            return
+        await self._lifecycle.start(
+            self._open_client, self._close_client, ready=lambda: self.is_open
+        )
+
+    async def _open_client(self) -> None:
         if self._client is not None:
-            raise RuntimeError("Redis client already owned during startup or cleanup")
+            await _StorageCleanup().run(self._close_client)
         client: Redis = Redis.from_url(
             self._config.redis_url,
             socket_connect_timeout=self._config.connect_timeout_s,
@@ -37,27 +38,14 @@ class RedisStore:
             decode_responses=False,
         )
         self._client = client
-        try:
-            await client.ping()  # type: ignore[misc]
-        except (Exception, CancelledError) as error:
-            try:
-                if self._client is client:
-                    await self.close()
-            except Exception as cleanup_error:
-                error.add_note(
-                    f"Startup cleanup failed ({type(cleanup_error).__name__})"
-                )
-            raise
-        if self._client is not client or self._cleanup.in_progress:
-            raise RuntimeError("Redis client closed during startup")
+        await client.ping()  # type: ignore[misc]
         self._ready = True
 
     async def close(self) -> None:
-        self._ready = False
-        if self._client is not None:
-            await self._cleanup.run(self._close_client)
+        await self._lifecycle.stop(self._close_client)
 
     async def _close_client(self) -> None:
+        self._ready = False
         client = self._client
         if client is not None:
             # Redis bounds each connection's disconnect using the configured

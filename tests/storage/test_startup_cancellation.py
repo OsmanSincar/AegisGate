@@ -209,3 +209,276 @@ def test_redis_repeated_cancellation_closes_real_connection(
             await manager.shutdown()
 
     run_async(scenario())
+
+
+class _LifecycleGate:
+    """Pause real driver work at a deterministic lifecycle boundary."""
+
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+        self.interrupted = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def wait(self) -> None:
+        self.entered.set()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            # Model a driver completing acquisition just as shutdown interrupts
+            # it. The resulting real connection still needs to be closed.
+            self.interrupted.set()
+            await self.release.wait()
+
+
+class _RealStorageProbe:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.before_postgres = AsyncMock()
+        self.before_redis = AsyncMock()
+        self.after_redis = AsyncMock()
+        self.before_redis_close = AsyncMock()
+        self.postgres_connections = []
+        self.redis_connections = []
+        probe = self
+
+        class Postgres(AsyncConnectionPool):
+            async def open(self, *args, **kwargs) -> None:
+                await probe.before_postgres()
+                await super().open(*args, **kwargs)
+                async with self.connection() as connection:
+                    probe.postgres_connections.append(connection)
+
+        class RedisClient(Redis):
+            async def ping(self, *args, **kwargs):
+                await probe.before_redis()
+                pong = await super().ping(*args, **kwargs)
+                connection = await self.connection_pool.get_connection()
+                probe.redis_connections.append(connection)
+                await self.connection_pool.release(connection)
+                await probe.after_redis()
+                return pong
+
+            async def aclose(self, close_connection_pool=None) -> None:
+                await probe.before_redis_close()
+                await super().aclose(close_connection_pool)
+
+        monkeypatch.setattr("app.storage.postgres.AsyncConnectionPool", Postgres)
+        monkeypatch.setattr("app.storage.redis.Redis", RedisClient)
+
+    def assert_closed(self) -> None:
+        assert all(connection.closed for connection in self.postgres_connections)
+        assert all(not connection.is_connected for connection in self.redis_connections)
+
+
+@pytest.mark.parametrize("stage", ["postgres", "redis"])
+@pytest.mark.parametrize("managed", [True, False], ids=["manager", "direct-store"])
+def test_shutdown_owns_connection_that_finishes_opening_during_startup(
+    isolated_storage_config: StorageConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    managed: bool,
+) -> None:
+    async def scenario() -> None:
+        probe = _RealStorageProbe(monkeypatch)
+        gate = _LifecycleGate()
+        hook = probe.before_postgres if stage == "postgres" else probe.before_redis
+        hook.side_effect = gate.wait
+        manager = StorageManager(isolated_storage_config)
+        store = manager.postgres if stage == "postgres" else manager.redis
+        start = manager.startup if managed else store.open
+        stop = manager.shutdown if managed else store.close
+        opening = asyncio.create_task(start())
+        queued = closing = None
+        try:
+            await asyncio.wait_for(gate.entered.wait(), timeout=4)
+            queued = asyncio.create_task(start())
+            await asyncio.sleep(0)
+            closing = asyncio.create_task(stop())
+            await asyncio.wait_for(gate.interrupted.wait(), timeout=4)
+            assert not closing.done()
+            gate.release.set()
+            expected = asyncio.CancelledError if managed else RuntimeError
+            with pytest.raises(expected):
+                await asyncio.wait_for(opening, timeout=4)
+            await asyncio.wait_for(closing, timeout=4)
+            with pytest.raises(RuntimeError, match="shutdown"):
+                await asyncio.wait_for(queued, timeout=4)
+            if stage == "postgres":
+                assert len(probe.postgres_connections) == 1
+                probe.before_redis.assert_not_awaited()
+            else:
+                assert len(probe.redis_connections) == 1
+            probe.assert_closed()
+            assert not manager.postgres.is_open
+            assert not manager.redis.is_open
+        finally:
+            gate.release.set()
+            await asyncio.gather(opening, return_exceptions=True)
+            if queued is not None:
+                await asyncio.gather(queued, return_exceptions=True)
+            if closing is not None:
+                await asyncio.gather(closing, return_exceptions=True)
+            await manager.shutdown()
+
+    run_async(scenario())
+
+
+def test_startup_is_rejected_during_shutdown_and_can_restart_afterwards(
+    isolated_storage_config: StorageConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        probe = _RealStorageProbe(monkeypatch)
+        gate = _LifecycleGate()
+        probe.before_redis_close.side_effect = gate.wait
+        manager = StorageManager(isolated_storage_config)
+        await manager.startup()
+        closing = asyncio.create_task(manager.shutdown())
+        joining = None
+        try:
+            await asyncio.wait_for(gate.entered.wait(), timeout=4)
+            joining = asyncio.create_task(manager.shutdown())
+            with pytest.raises(RuntimeError, match="shutdown"):
+                await asyncio.wait_for(manager.startup(), timeout=1)
+            assert not closing.done()
+            assert not joining.done()
+            probe.before_postgres.assert_awaited_once()
+            probe.before_redis.assert_awaited_once()
+            gate.release.set()
+            await asyncio.wait_for(asyncio.gather(closing, joining), timeout=4)
+            probe.before_redis_close.assert_awaited_once()
+            probe.assert_closed()
+
+            await manager.startup()
+            assert manager.postgres.is_open and manager.redis.is_open
+            assert len(probe.postgres_connections) == len(probe.redis_connections) == 2
+        finally:
+            gate.release.set()
+            await asyncio.gather(closing, return_exceptions=True)
+            if joining is not None:
+                await asyncio.gather(joining, return_exceptions=True)
+            await manager.shutdown()
+        probe.assert_closed()
+
+    run_async(scenario())
+
+
+def test_concurrent_startup_reuses_open_stores(
+    isolated_storage_config: StorageConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        probe = _RealStorageProbe(monkeypatch)
+        gate = _LifecycleGate()
+        probe.before_postgres.side_effect = gate.wait
+        manager = StorageManager(isolated_storage_config)
+        first = asyncio.create_task(manager.startup())
+        second = None
+        try:
+            await asyncio.wait_for(gate.entered.wait(), timeout=4)
+            second = asyncio.create_task(manager.startup())
+            await asyncio.sleep(0)
+            assert not second.done()
+            probe.before_postgres.assert_awaited_once()
+            gate.release.set()
+            assert await asyncio.wait_for(asyncio.gather(first, second), timeout=4) == [
+                None,
+                None,
+            ]
+            probe.before_postgres.assert_awaited_once()
+            probe.before_redis.assert_awaited_once()
+            assert manager.postgres.is_open and manager.redis.is_open
+        finally:
+            gate.release.set()
+            await asyncio.gather(first, return_exceptions=True)
+            if second is not None:
+                await asyncio.gather(second, return_exceptions=True)
+            await manager.shutdown()
+        assert len(probe.postgres_connections) == len(probe.redis_connections) == 1
+        probe.assert_closed()
+
+    run_async(scenario())
+
+
+def test_partial_startup_failure_closes_both_real_stores_and_allows_retry(
+    isolated_storage_config: StorageConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        probe = _RealStorageProbe(monkeypatch)
+        probe.after_redis.side_effect = RuntimeError("fixture startup failure")
+        manager = StorageManager(isolated_storage_config)
+        try:
+            with pytest.raises(RuntimeError, match="fixture startup failure"):
+                await manager.startup()
+            assert len(probe.postgres_connections) == len(probe.redis_connections) == 1
+            probe.assert_closed()
+            assert not manager.postgres.is_open and not manager.redis.is_open
+
+            probe.after_redis.side_effect = None
+            await manager.startup()
+            assert manager.postgres.is_open and manager.redis.is_open
+        finally:
+            await manager.shutdown()
+            await manager.shutdown()
+        assert len(probe.postgres_connections) == len(probe.redis_connections) == 2
+        probe.assert_closed()
+
+    run_async(scenario())
+
+
+def test_shutdown_interrupts_startup_waiting_on_migrations(
+    isolated_storage_config: StorageConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scenario() -> None:
+        probe = _RealStorageProbe(monkeypatch)
+        migrating = asyncio.Event()
+
+        async def migrate(*args, **kwargs) -> None:
+            migrating.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr("app.storage.lifecycle.apply_migrations", migrate)
+        manager = StorageManager(isolated_storage_config)
+        opening = asyncio.create_task(manager.startup(run_migrations=True))
+        try:
+            await asyncio.wait_for(migrating.wait(), timeout=4)
+            await asyncio.wait_for(manager.shutdown(), timeout=4)
+            with pytest.raises(asyncio.CancelledError):
+                await opening
+            assert len(probe.postgres_connections) == len(probe.redis_connections) == 1
+            probe.assert_closed()
+        finally:
+            if not opening.done():
+                opening.cancel()
+            await asyncio.gather(opening, return_exceptions=True)
+            await manager.shutdown()
+
+    run_async(scenario())
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["shutdown", "restart"])
+def test_shutdown_failure_retains_handle_until_next_operation(
+    isolated_storage_config: StorageConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    restart: bool,
+) -> None:
+    async def scenario() -> None:
+        probe = _RealStorageProbe(monkeypatch)
+        probe.before_redis_close.side_effect = RuntimeError("fixture cleanup failure")
+        manager = StorageManager(isolated_storage_config)
+        await manager.startup()
+        original_redis = probe.redis_connections[0]
+        try:
+            with pytest.raises(RuntimeError, match="fixture cleanup failure"):
+                await manager.shutdown()
+            assert manager.redis._client is not None
+            assert original_redis.is_connected
+            assert probe.postgres_connections[0].closed
+            if restart:
+                probe.before_redis_close.side_effect = None
+                await manager.startup()
+                assert not original_redis.is_connected
+                assert manager.redis.is_open and manager.postgres.is_open
+        finally:
+            probe.before_redis_close.side_effect = None
+            await manager.shutdown()
+        probe.assert_closed()
+
+    run_async(scenario())

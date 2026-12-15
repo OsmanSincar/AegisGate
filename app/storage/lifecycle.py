@@ -1,11 +1,10 @@
-from asyncio import CancelledError
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from app.storage.config import DEFAULT_MIGRATIONS_DIR, StorageConfig
 from app.storage.migrations import MigrationReport, apply_migrations
-from app.storage.postgres import PostgresPool, _StorageCleanup
+from app.storage.postgres import PostgresPool, _StorageLifecycle
 from app.storage.readiness import ReadinessStatus, check_readiness
 from app.storage.redis import RedisStore
 
@@ -17,7 +16,7 @@ class StorageManager:
         self.config = StorageConfig.from_env() if config is None else config
         self.postgres = PostgresPool(self.config)
         self.redis = RedisStore(self.config)
-        self._shutdown = _StorageCleanup()
+        self._lifecycle = _StorageLifecycle()
 
     async def startup(
         self,
@@ -25,7 +24,7 @@ class StorageManager:
         run_migrations: bool = False,
         migrations_dir: Path = DEFAULT_MIGRATIONS_DIR,
     ) -> MigrationReport | None:
-        try:
+        async def startup_stores() -> MigrationReport | None:
             await self.postgres.open()
             await self.redis.open()
             if run_migrations:
@@ -34,17 +33,17 @@ class StorageManager:
                     migrations_dir=migrations_dir,
                 )
             return None
-        except (Exception, CancelledError) as error:
-            try:
-                await self.shutdown()
-            except Exception as cleanup_error:
-                error.add_note(
-                    f"Startup cleanup failed ({type(cleanup_error).__name__})"
-                )
-            raise
+
+        return await self._lifecycle.start(
+            startup_stores,
+            self._shutdown_stores,
+            ready=lambda: (
+                not run_migrations and self.postgres.is_open and self.redis.is_open
+            ),
+        )
 
     async def shutdown(self) -> None:
-        await self._shutdown.run(self._shutdown_stores)
+        await self._lifecycle.stop(self._shutdown_stores)
 
     async def _shutdown_stores(self) -> None:
         try:

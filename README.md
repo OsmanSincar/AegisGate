@@ -209,9 +209,9 @@ Response headers include `X-Request-ID`, `X-Cache` (`HIT-L1`, `HIT-L2`, `MISS`, 
 
 ## Measured Benchmark Results (Simulated Providers Only)
 
-Candidate `534a98f` ran on real FastAPI, PostgreSQL/pgvector, Redis and CPU ONNX, using deterministic Mock/Chaos providers with 25 ms primary and 40 ms fallback delays. The hardened Locust runner verifies the loopback listener before traffic and counts actual provider entries. See the [validation report](docs/results/hardening/VALIDATION_REPORT.md) and [historical baseline](docs/results/V1_VALIDATION_REPORT.md).
+Candidate `534a98f` ran on real FastAPI, PostgreSQL/pgvector, Redis and CPU ONNX, using deterministic Mock/Chaos providers with 25 ms primary and 40 ms fallback delays. The hardened Locust runner verifies the loopback listener before traffic and counts actual invocations of the simulated Mock/Chaos providers. These counts represent local mock execution and imply no live provider traffic. See the [validation report](docs/results/hardening/VALIDATION_REPORT.md) and [historical baseline](docs/results/V1_VALIDATION_REPORT.md).
 
-| Run | Requests | p50 / p95 / p99 (ms) | RPS | Error | L1 / L2 HIT | Dispatches | False HIT / expected HIT misses |
+| Run | Requests | p50 / p95 / p99 (ms) | RPS | Error | L1 / L2 HIT | Simulated provider dispatches | False HIT / expected HIT misses |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | [`cache_off_run1`](docs/results/hardening/raw/cache_off_run1.json) | 360 | 31.00 / 47.00 / 47.00 | 84.71 | 0.00% | 0.00% / 0.00% | 360 | 0 / 0 |
 | [`cache_off_run2`](docs/results/hardening/raw/cache_off_run2.json) | 354 | 31.00 / 47.00 / 63.00 | 83.59 | 0.00% | 0.00% / 0.00% | 354 | 0 / 0 |
@@ -263,6 +263,6 @@ uv run --locked --offline python -m docs.results.hardening.reproduce
 - **V1 Scope Boundaries:** No streaming (`stream=true` rejected with `422`), tool calling, multimodal inputs, cross-encoder/NLI reranking, Grafana/UI dashboard, or intelligent model routing (deferred to V2).
 - **Semantic cache boundaries:** The separate 14-case semantic check recorded 6/8 correct hits, 2 false misses and 0/6 false hits on negative controls. The tested queries are curated.
 - **Current Verification Status:**
-  - **Release candidate:** Local CI on `534a98f` passed 246 tests with zero skips. GitHub Actions returned zero push, pull-request or workflow-dispatch runs for this exact candidate. The remote Python 3.11 and 3.12 matrix is pending. Public release remains on hold.
+  - **Release candidate:** Local CI on `534a98f` passed 246 tests with zero skips. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold.
   - **Live Provider Adapter Smoke Tests:** Verified via single opt-in requests directly against `GeminiProvider` and `GroqProvider` (see table above). Full end-to-end live-provider HTTP gateway traffic and live failover were not load-tested.
   - **Simulated Benchmarks Only:** All Locust throughput/latency tables reflect local deterministic Mock/Chaos providers (`simulated=true`), not live upstream API performance.

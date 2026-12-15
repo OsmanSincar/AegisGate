@@ -1,5 +1,5 @@
 # TASK-018 — Final Revalidation
-Status: BLOCKED | Preferred agent: Codex | Dependencies: 015,016,017
+Status: REVIEW | Preferred agent: Codex | Dependencies: 015,016,017
 
 ## Scope
 Independently verify integrated fixes for V1-A01 through V1-A08 in [the audit](../docs/AUDIT_V1.md). Reproduce benchmarks and validate release documentation and CI. V1-A09 remains V1.1 technical debt.
@@ -21,5 +21,5 @@ Independently verify integrated fixes for V1-A01 through V1-A08 in [the audit](.
 - Branch `task/018-final-revalidation`, advanced from `7897f46` to candidate `534a98f` after TASK-015's listener binding fix `e39c8cd` merged.
 - Verified V1-A01–A08 with the local reproduction matrix in [the validation report](../docs/results/hardening/VALIDATION_REPORT.md). Corrected reports, separate raw data and a reproduction script are in [hardening results](../docs/results/hardening/). Baseline raw files and V1-A09 technical debt are preserved.
 - `scripts/ci_check.ps1 -PythonVersion 3.12 -Offline` returned 0. 246 passed in 162.62 s, zero skipped, failed or errored. Ruff, format, Compose, lock, pinned hashes and the Git history pattern scan passed.
-- Blocker — GitHub Actions returned zero push, pull-request or workflow-dispatch runs for this exact candidate. The remote Python 3.11 and 3.12 matrix is pending. Public release remains on hold.
-- Next action — Record an owner-authorized remote run for the exact candidate, then reassess REVIEW and release eligibility. No live provider calls were made.
+- Release candidate — The owner accepted the local evidence. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold.
+- Next action — Verify the remote checks on the main merge commit before marking DONE. No live provider calls were made.

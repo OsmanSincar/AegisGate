@@ -83,4 +83,4 @@ The audit covered authentication and isolation, concurrency and resilience, cach
 
 ## Release gate
 
-V1-A01 through V1-A08 passed local revalidation on `534a98f`. GitHub Actions returned zero push, pull-request or workflow-dispatch runs for this exact candidate. The remote Python 3.11 and 3.12 matrix is pending. Public release remains on hold. The release also requires explicit owner approval. The historical benchmark files remain available alongside the [corrected results](results/hardening/VALIDATION_REPORT.md). V1-A09 remains V1.1 technical debt.
+V1-A01 through V1-A08 passed local revalidation on `534a98f`. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold. The release also requires explicit owner approval. The historical benchmark files remain available alongside the [corrected results](results/hardening/VALIDATION_REPORT.md). V1-A09 remains V1.1 technical debt.

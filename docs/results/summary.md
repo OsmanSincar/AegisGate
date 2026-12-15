@@ -6,7 +6,7 @@
 
 The local CI result was 246 passed in 162.62 s, zero skipped, failed or errored. The suite included built-container authenticated chat, real PostgreSQL/pgvector, Redis, CPU ONNX and Locust.
 
-| Run | Requests | p50 / p95 / p99 (ms) | RPS | Error | L1 / L2 HIT | Dispatches | False HIT / expected HIT misses |
+| Run | Requests | p50 / p95 / p99 (ms) | RPS | Error | L1 / L2 HIT | Simulated provider dispatches | False HIT / expected HIT misses |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | [`cache_off_run1`](hardening/raw/cache_off_run1.json) | 360 | 31.00 / 47.00 / 47.00 | 84.71 | 0.00% | 0.00% / 0.00% | 360 | 0 / 0 |
 | [`cache_off_run2`](hardening/raw/cache_off_run2.json) | 354 | 31.00 / 47.00 / 63.00 | 83.59 | 0.00% | 0.00% / 0.00% | 354 | 0 / 0 |
@@ -20,4 +20,4 @@ The local CI result was 246 passed in 162.62 s, zero skipped, failed or errored.
 
 The chaos run recorded 61 primary and 186 fallback dispatches. The quota run admitted 30 and returned HTTP 429 for 527 requests, with 30 dispatches. The separate 14-case semantic check recorded 6/8 correct hits, 2 false misses and 0/6 false hits on negative controls.
 
-The load used deterministic Mock/Chaos providers. These are local performance measurements. GitHub Actions returned zero push, pull-request or workflow-dispatch runs for this exact candidate. The remote Python 3.11 and 3.12 matrix is pending. Public release remains on hold.
+The load used deterministic Mock/Chaos providers. Dispatch counts are actual invocations of those simulated providers. These are local performance measurements. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold.

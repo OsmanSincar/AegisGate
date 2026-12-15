@@ -1,6 +1,6 @@
 # V1 hardening validation
 
-Candidate `534a98fc457e3dfb15ad97108bdfe2757453136d`. All eight original HIGH and MEDIUM findings passed local revalidation. GitHub Actions returned zero push, pull-request or workflow-dispatch runs for this exact candidate. The remote Python 3.11 and 3.12 matrix is pending. Public release remains on hold.
+Implementation and measurement baseline `534a98fc457e3dfb15ad97108bdfe2757453136d`. All eight original HIGH and MEDIUM findings passed local revalidation. The integrated release candidate awaits the GitHub Actions Python 3.11 and 3.12 matrix and lint, lock, format and Compose checks. Public release remains on hold.
 
 ## Audit evidence
 
@@ -29,7 +29,7 @@ The [historical audit](../../AUDIT_V1.md) contains the original cases. The follo
 
 Windows-11-10.0.26300-SP0, 12 logical CPUs, CPython 3.12.0, Locust 2.48.0, Docker Engine 29.10.1. The server was the real FastAPI gateway with disposable PostgreSQL/pgvector, Redis and pinned `intfloat/multilingual-e5-small` CPU ONNX. Mock delays were 25 ms primary and 40 ms fallback. Results carry `simulated=true`. They apply to this local test setup.
 
-Seeds, users, spawn rates, configured durations, repetitions, delays and TCP loopback match the [historical runs](../V1_VALIDATION_REPORT.md). The hardened harness starts a fresh gateway and tenant per run, attests the listener's origin, uses deterministic answer checks and counts actual Mock/Chaos dispatches. The historical upstream numbers used a status heuristic. Locust scheduling, cache promotion and transport overhead can change throughput between runs. Expected 429s are included in the reported error rate. One quota run fits within a single 60-second Redis window.
+Seeds, users, spawn rates, configured durations, repetitions, delays and TCP loopback match the [historical runs](../V1_VALIDATION_REPORT.md). The hardened harness starts a fresh gateway and tenant per run, attests the listener's origin, uses deterministic answer checks and counts actual Mock/Chaos provider invocations. The dispatch counts are simulated-provider calls, including actual retry and fallback entries. The historical upstream numbers used a status heuristic. Locust scheduling, cache promotion and transport overhead can change throughput between runs. Expected 429s are included in the reported error rate. One quota run fits within a single 60-second Redis window.
 
 | Run | Seed | Users | Spawn/s | Configured warmup / measure (s) | Observed warmup / measured requests | Warmup dispatches |
 |---|---:|---:|---:|---:|---:|---:|
@@ -43,7 +43,7 @@ Seeds, users, spawn rates, configured durations, repetitions, delays and TCP loo
 | `l2_semantic_run2` | 202 | 4 | 4.0 | 1.5 / 4.5 | 187 / 546 | 62 |
 | `mixed_run1` | 505 | 4 | 4.0 | 1.5 / 4.5 | 166 / 524 | 78 |
 
-| Run | Requests | p50 / p95 / p99 (ms) | RPS | Error | L1 / L2 HIT | Dispatches | False HIT / expected HIT misses |
+| Run | Requests | p50 / p95 / p99 (ms) | RPS | Error | L1 / L2 HIT | Simulated provider dispatches | False HIT / expected HIT misses |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | [`cache_off_run1`](raw/cache_off_run1.json) | 360 | 31.00 / 47.00 / 47.00 | 84.71 | 0.00% | 0.00% / 0.00% | 360 | 0 / 0 |
 | [`cache_off_run2`](raw/cache_off_run2.json) | 354 | 31.00 / 47.00 / 63.00 | 83.59 | 0.00% | 0.00% / 0.00% | 354 | 0 / 0 |

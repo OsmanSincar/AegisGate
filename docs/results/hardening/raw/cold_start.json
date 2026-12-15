@@ -1,0 +1,36 @@
+{
+  "simulated": true,
+  "git_commit": "534a98f",
+  "cold_cache_off": {
+    "cache_outcome": "BYPASS",
+    "latency_ms": 49.554,
+    "dispatches": 1
+  },
+  "cold_l1_miss": {
+    "cache_outcome": "MISS",
+    "latency_ms": 46.086,
+    "dispatches": 1
+  },
+  "warm_l1_hit": {
+    "cache_outcome": "HIT-L1",
+    "latency_ms": 9.624,
+    "dispatches": 0
+  },
+  "cold_l2_seeds": {
+    "faq.support_hours": {
+      "cache_outcome": "MISS",
+      "latency_ms": 53.958,
+      "dispatches": 1
+    },
+    "faq.password_reset": {
+      "cache_outcome": "MISS",
+      "latency_ms": 61.266,
+      "dispatches": 1
+    },
+    "faq.refund_window": {
+      "cache_outcome": "MISS",
+      "latency_ms": 61.665,
+      "dispatches": 1
+    }
+  }
+}

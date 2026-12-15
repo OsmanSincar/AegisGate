@@ -1,5 +1,7 @@
 # AegisGate V1 Validation and Benchmark Report
 
+> **Historical baseline.** The results below predate V1 release hardening and the upstream-call column used a response-status heuristic. The old commands and raw artifacts are retained for provenance. See the [hardening validation report](hardening/VALIDATION_REPORT.md) for exact provider dispatches and the current reproduction command.
+
 > **Honesty & Scope Notice:** All load tests and latency/throughput benchmarks below used the **real FastAPI gateway (`app.main.create_app`), real isolated Docker Compose PostgreSQL 16 + pgvector, real Redis 7, and real CPU ONNX (`intfloat/multilingual-e5-small`, 384d)**, paired with **deterministic `MockProvider` / `Chaos` upstreams** (`simulated: true`). These benchmark numbers **must not** be presented as live Gemini/Groq API performance or real dollar savings. Separate opt-in single-request **direct provider adapter** smoke tests for Gemini and Groq are recorded in Section 7.
 
 ## 1. Test Environment & Software Versions

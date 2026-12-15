@@ -1,0 +1,153 @@
+{
+  "simulated": true,
+  "git_commit": "534a98f",
+  "model": "intfloat/multilingual-e5-small (CPU ONNX, 384d, threshold=0.92)",
+  "positive_total": 8,
+  "negative_total": 6,
+  "true_hits": 6,
+  "false_hits": 0,
+  "false_misses": 2,
+  "true_rejections": 6,
+  "cases": [
+    {
+      "case": "positive-1",
+      "category": "faq.support_hours",
+      "cache_outcome": "HIT-L2",
+      "latency_ms": 18.65,
+      "dispatches": 0,
+      "correct_hit": true,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "positive-2",
+      "category": "faq.support_hours",
+      "cache_outcome": "HIT-L2",
+      "latency_ms": 20.481,
+      "dispatches": 0,
+      "correct_hit": true,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "positive-3",
+      "category": "faq.support_hours",
+      "cache_outcome": "MISS",
+      "latency_ms": 50.389,
+      "dispatches": 1,
+      "correct_hit": false,
+      "false_hit": false,
+      "false_miss": true
+    },
+    {
+      "case": "positive-4",
+      "category": "faq.support_hours",
+      "cache_outcome": "HIT-L2",
+      "latency_ms": 19.063,
+      "dispatches": 0,
+      "correct_hit": true,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "positive-5",
+      "category": "faq.password_reset",
+      "cache_outcome": "HIT-L2",
+      "latency_ms": 17.434,
+      "dispatches": 0,
+      "correct_hit": true,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "positive-6",
+      "category": "faq.password_reset",
+      "cache_outcome": "HIT-L2",
+      "latency_ms": 16.031,
+      "dispatches": 0,
+      "correct_hit": true,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "positive-7",
+      "category": "faq.refund_window",
+      "cache_outcome": "HIT-L2",
+      "latency_ms": 18.8,
+      "dispatches": 0,
+      "correct_hit": true,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "positive-8",
+      "category": "faq.refund_window",
+      "cache_outcome": "MISS",
+      "latency_ms": 50.775,
+      "dispatches": 1,
+      "correct_hit": false,
+      "false_hit": false,
+      "false_miss": true
+    },
+    {
+      "case": "negative-1",
+      "category": "negation",
+      "cache_outcome": "BYPASS",
+      "latency_ms": 42.6,
+      "dispatches": 1,
+      "correct_hit": false,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "negative-2",
+      "category": "number_change",
+      "cache_outcome": "BYPASS",
+      "latency_ms": 44.78,
+      "dispatches": 1,
+      "correct_hit": false,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "negative-3",
+      "category": "different_intent",
+      "cache_outcome": "BYPASS",
+      "latency_ms": 47.438,
+      "dispatches": 1,
+      "correct_hit": false,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "negative-4",
+      "category": "ambiguous",
+      "cache_outcome": "BYPASS",
+      "latency_ms": 46.377,
+      "dispatches": 1,
+      "correct_hit": false,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "negative-5",
+      "category": "negation_password",
+      "cache_outcome": "BYPASS",
+      "latency_ms": 45.386,
+      "dispatches": 1,
+      "correct_hit": false,
+      "false_hit": false,
+      "false_miss": false
+    },
+    {
+      "case": "negative-6",
+      "category": "number_change_hours",
+      "cache_outcome": "BYPASS",
+      "latency_ms": 46.893,
+      "dispatches": 1,
+      "correct_hit": false,
+      "false_hit": false,
+      "false_miss": false
+    }
+  ]
+}

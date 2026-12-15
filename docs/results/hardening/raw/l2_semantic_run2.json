@@ -1,0 +1,76 @@
+{
+  "simulated": true,
+  "target_type": "integrated_mock_gateway",
+  "scenario": "l2_semantic",
+  "seed": 202,
+  "config": {
+    "scenario": "l2_semantic",
+    "target_host": "http://127.0.0.1:65208",
+    "seed": 202,
+    "users": 4,
+    "spawn_rate": 4.0,
+    "warmup_s": 1.5,
+    "duration_s": 4.5,
+    "provider_mode": "mock",
+    "primary_delay_ms": 25.0,
+    "fallback_delay_ms": 40.0,
+    "logical_model": "chat",
+    "max_tokens": 64,
+    "temperature": 0.0,
+    "api_keys": [
+      "<redacted-key-1>"
+    ],
+    "target_type": "integrated_mock_gateway"
+  },
+  "environment": {
+    "python_version": "3.12.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_count": 12,
+    "locust_version": "2.48.0",
+    "git_commit": "534a98f",
+    "timestamp_utc": "2026-12-15T14:34:14.438333Z"
+  },
+  "warmup_requests": 187,
+  "measured_requests": 546,
+  "measured_duration_s": 4.672,
+  "p50_ms": 16.0,
+  "p95_ms": 47.0,
+  "p99_ms": 47.0,
+  "rps": 116.866,
+  "error_count": 0,
+  "error_rate": 0.0,
+  "rate_limited_count": 0,
+  "cache_outcomes": {
+    "HIT-L1": 386,
+    "HIT-L2": 0,
+    "MISS": 0,
+    "BYPASS": 160
+  },
+  "cache_hit_rate": 0.70696,
+  "l1_hit_rate": 0.70696,
+  "l2_hit_rate": 0.0,
+  "upstream_dispatch_count": 160,
+  "warmup_dispatch_count": 62,
+  "dispatches_by_provider": {
+    "mock-primary": 160
+  },
+  "correct_hit_count": 386,
+  "correct_hits_by_layer": {
+    "HIT-L1": 386,
+    "HIT-L2": 0
+  },
+  "false_hit_count": 0,
+  "false_hits_by_layer": {
+    "HIT-L1": 0,
+    "HIT-L2": 0
+  },
+  "false_miss_count": 0,
+  "negative_case_count": 160,
+  "case_counts": {
+    "semantic_negative": 160,
+    "semantic_positive": 386
+  },
+  "status_counts": {
+    "200": 546
+  }
+}

@@ -213,7 +213,10 @@ class MetricsService:
             separators=(",", ":"),
         )
         usage_json = (
-            json.dumps(metric.usage.model_dump(mode="json"), separators=(",", ":"))
+            json.dumps(
+                metric.usage.model_dump(mode="json", exclude_defaults=True),
+                separators=(",", ":"),
+            )
             if metric.usage is not None
             else None
         )

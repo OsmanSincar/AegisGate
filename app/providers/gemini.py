@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from os import environ
 from typing import Any
 from urllib.parse import quote
 
@@ -9,6 +10,8 @@ from app.providers.base import (
     ProviderErrorKind,
     ProviderRequest,
     ProviderResponse,
+    ProviderUsage,
+    validate_message_sequence,
 )
 from app.providers.groq import _post_json, _read_usage
 
@@ -34,7 +37,12 @@ class GeminiProvider:
     name = "gemini"
 
     def __init__(
-        self, client: httpx.AsyncClient, *, api_key: str, models: Mapping[str, str]
+        self,
+        client: httpx.AsyncClient,
+        *,
+        api_key: str,
+        models: Mapping[str, str],
+        base_url: str | None = None,
     ) -> None:
         if not api_key.strip():
             raise ValueError("Gemini API key is required")
@@ -43,6 +51,10 @@ class GeminiProvider:
         self._models = {
             alias: model.removeprefix("models/") for alias, model in models.items()
         }
+        resolved_base = (
+            base_url or environ.get("AEGISGATE_GEMINI_BASE_URL") or _MODELS_URL
+        ).strip()
+        self._models_url = resolved_base.rstrip("/")
 
     async def generate(
         self, request: ProviderRequest, *, timeout_s: float
@@ -50,6 +62,7 @@ class GeminiProvider:
         model = self._models.get(request.model)
         if not model:
             raise ProviderError(ProviderErrorKind.INVALID_REQUEST, retryable=False)
+        validate_message_sequence(request.messages)
 
         system_parts = []
         contents = []
@@ -73,7 +86,7 @@ class GeminiProvider:
 
         payload = await _post_json(
             self._client,
-            f"{_MODELS_URL}/{quote(model, safe='')}:generateContent",
+            f"{self._models_url}/{quote(model, safe='')}:generateContent",
             headers={"x-goog-api-key": self._api_key},
             body=body,
             timeout_s=timeout_s,
@@ -117,10 +130,34 @@ class GeminiProvider:
             actual_model=actual_model,
             provider=self.name,
             finish_reason=_FINISH_REASONS[finish],
-            usage=_read_usage(
-                payload.get("usageMetadata"),
-                "promptTokenCount",
-                "candidatesTokenCount",
-                "totalTokenCount",
-            ),
+            usage=_read_gemini_usage(payload.get("usageMetadata")),
         )
+
+
+def _read_gemini_usage(data: object) -> ProviderUsage | None:
+    base = _read_usage(
+        data,
+        "promptTokenCount",
+        "candidatesTokenCount",
+        "totalTokenCount",
+    )
+    if base is None or not isinstance(data, dict):
+        return base
+    if "thoughtsTokenCount" not in data:
+        return base
+    thoughts = data["thoughtsTokenCount"]
+    if type(thoughts) is int and thoughts >= 0:
+        return ProviderUsage(
+            prompt_tokens=base.prompt_tokens,
+            completion_tokens=base.completion_tokens,
+            total_tokens=base.total_tokens,
+            billable_output_tokens=base.completion_tokens + thoughts,
+            billable_output_known=True,
+        )
+    return ProviderUsage(
+        prompt_tokens=base.prompt_tokens,
+        completion_tokens=base.completion_tokens,
+        total_tokens=base.total_tokens,
+        billable_output_tokens=None,
+        billable_output_known=False,
+    )

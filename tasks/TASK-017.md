@@ -1,5 +1,5 @@
 # TASK-017 — Deployment & Provider Correctness
-Status: READY | Preferred agent: Codex | Dependencies: 006,010,011,016
+Status: REVIEW | Preferred agent: Codex | Dependencies: 006,010,011,016
 
 ## Scope
 Resolve V1-A03, V1-A05 and V1-A08 in [the audit](../docs/AUDIT_V1.md). Fix container runtime configuration and provider consistency while preserving the V1 HTTP usage response shape.
@@ -18,6 +18,15 @@ Resolve V1-A03, V1-A05 and V1-A08 in [the audit](../docs/AUDIT_V1.md). Fix conta
 - HTTPX MockTransport cases for thinking present, absent and malformed, unknown cost, Groq parity, multiple leading system messages, and interleaved system messages rejected before outbound dispatch. Verify priced and cache-hit cases through metrics. Run Ruff lint/format and `uv lock --check --offline` and record exact commands, exit codes, counts and blockers. Use REVIEW on acceptance. Owner marks DONE after merge.
 
 ## Handoff
-- Agent / branch — unassigned; suggested branch `task/017-deployment-providers`.
-- Progress / changed files / test results — planning only; implementation and tests pending.
-- Next action — take the shared runtime files from current main when assigned. TASK-016 merged at `d9a75c1`.
+- Agent — Antigravity
+- Branch — `task/017-deployment-provider-hardening` (branched from `main` at `7d86d71`)
+- Progress — Resolved `V1-A03`, `V1-A05`, and `V1-A08` strictly within allowed files while preserving TASK-015/TASK-016 fixes and the V1 HTTP usage response shape:
+  - **V1-A03 (Docker Compose & readiness):** Wired runtime-only `AEGISGATE_API_KEY_HMAC_SECRET`, `AEGISGATE_GATEWAY_CONFIG`, `GEMINI_API_KEY`, `GROQ_API_KEY`, optional mock base URL overrides, and read-only `/app/models/multilingual-e5-small:ro` bind mount in `compose.yaml`; updated Compose healthcheck to `/health/ready`; added `.dockerignore` and updated `Dockerfile` + `.env.example` so secrets and model files stay outside image layers; updated `/health/ready` in `app/api/routes.py` to return 503 (`not_ready`) when auth or providers are unconfigured while preserving 200 when storage+auth+providers are ready even if ONNX model is absent; added built-container Compose smoke test with isolated mock upstream, real PostgreSQL/pgvector, Redis, and pinned ONNX mount in `tests/deployment/`.
+  - **V1-A05 (Gemini thinking token cost):** Extended `ProviderUsage` and `TokenUsageMetric` with `billable_output_tokens` and `billable_output_known`; parsed Gemini `thoughtsTokenCount` in `app/providers/gemini.py` (additive when valid int >= 0, `billable_output_known=False` -> null cost when malformed, unchanged when absent); kept Groq `completion_tokens` billed once without double-counting reasoning tokens; preserved public HTTP usage fields (`prompt_tokens`, `completion_tokens`, `total_tokens`) and unbilled cache hits / simulated traffic.
+  - **V1-A08 (Provider message contract):** Added shared `validate_message_sequence` in `app/providers/base.py` enforcing a leading-only system message block with at least one non-system message; enforced at HTTP validation in `app/api/routes.py` (422 before caching/dispatch) and directly in `GeminiProvider` and `GroqProvider` (non-retryable `INVALID_REQUEST` before outbound HTTP); verified multi-system order preservation across Gemini->Groq fallback.
+- Changed files — `.dockerignore`, `.env.example`, `.github/workflows/ci.yml`, `Dockerfile`, `compose.yaml`, `scripts/ci_check.ps1`, `app/api/routes.py`, `app/observability/metrics.py`, `app/observability/models.py`, `app/observability/pricing.py`, `app/providers/base.py`, `app/providers/gemini.py`, `app/providers/groq.py`, `tests/deployment/__init__.py`, `tests/deployment/compose.smoke.override.yaml`, `tests/deployment/mock_upstream.py`, `tests/deployment/test_compose_smoke.py`, `tests/observability/test_metrics_unit.py`, `tests/providers/test_adapters.py`, `tasks/TASK-017.md`.
+- `uv run --locked --offline python -m pytest -q tests/providers/test_adapters.py tests/observability/test_metrics_unit.py` — exit 0, `76 passed in 1.24s`.
+- `uv run --locked --offline python -m pytest -vv tests/deployment/test_compose_smoke.py` (with `AEGISGATE_TEST_MODEL_DIR`) — exit 0, `3 passed in 34.68s` (fixture cost `$0.00006000` verified end-to-end inside built gateway container; 0 secret/model leaks in image layers or logs).
+- `scripts/ci_check.ps1 -PythonVersion 3.12 -UvPath <uv.exe> -Offline` (with `AEGISGATE_TEST_MODEL_DIR`) — exit 0, `236 passed in 149.98s` (`total=236 skipped=0 failures=0 errors=0`), `ruff check app tests infra scripts` (0 violations), `ruff format --check app tests infra scripts` (78 files formatted), `uv lock --check --offline` (78 packages resolved), `docker compose -f compose.yaml --profile app config -q` (exit 0).
+- Blockers — none.
+- Next action — Owner review and merge `task/017-deployment-provider-hardening` into `main`, then update `docs/STATUS.md`, `docs/ROADMAP.md`, and `docs/AUDIT_V1.md` and unblock TASK-018.

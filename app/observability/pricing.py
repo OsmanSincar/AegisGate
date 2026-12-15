@@ -97,7 +97,7 @@ class PricingCatalog:
                 source=None,
                 effective_date=None,
             )
-        if simulated or usage is None:
+        if simulated or usage is None or not usage.billable_output_known:
             return CostEstimate(
                 estimated_cost=None,
                 pricing_version=None,
@@ -112,9 +112,14 @@ class PricingCatalog:
                 source=None,
                 effective_date=None,
             )
+        billable_output = (
+            usage.billable_output_tokens
+            if usage.billable_output_tokens is not None
+            else usage.completion_tokens
+        )
         raw_cost = (
             Decimal(usage.prompt_tokens) * price.input_per_million_usd
-            + Decimal(usage.completion_tokens) * price.output_per_million_usd
+            + Decimal(billable_output) * price.output_per_million_usd
         ) / _ONE_MILLION
         quantized = raw_cost.quantize(_COST_QUANTUM, rounding=ROUND_HALF_UP)
         return CostEstimate(
